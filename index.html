@@ -707,6 +707,9 @@
                         <button class="btn btn-success" onclick="addCompletedItem()">
                             <i class="fas fa-plus"></i> Add Completed Item
                         </button>
+                        <button type="button" class="btn btn-outline" onclick="openQuickAddCompletedItem()" title="Photo, price, shop — minimal fields">
+                            <i class="fas fa-bolt"></i> Quick add
+                        </button>
                         <button class="btn btn-primary" onclick="createInvoiceFromSelected()">
                             <i class="fas fa-file-invoice"></i> Create Invoice from Selected
                         </button>
@@ -728,6 +731,8 @@
                     </div>
                 </div>
 
+                <div id="completedFloorSummary" class="completed-floor-summary" aria-live="polite"></div>
+
                 <!-- Filters Section -->
                 <div class="filters-section" style="margin-bottom: 1rem; padding: 0 1rem;">
                     <div class="filter-row" style="display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
@@ -735,6 +740,22 @@
                         <div class="filter-item">
                             <input type="text" id="completedSearchItems" placeholder="Search completed items..." 
                                    oninput="filterCompletedItems()" style="padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px; width: 200px;">
+                        </div>
+
+                        <div class="filter-item">
+                            <select id="completedFloorStatusFilter" onchange="filterCompletedItems()" aria-label="Filter by on-floor or sold" style="padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px;">
+                                <option value="on_floor" selected>On the floor</option>
+                                <option value="sold">Sold</option>
+                                <option value="all">All (floor + sold)</option>
+                            </select>
+                        </div>
+
+                        <div class="filter-item">
+                            <select id="completedTagsFilter" onchange="filterCompletedItems()" aria-label="Filter by tag print status" style="padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px;">
+                                <option value="">All items</option>
+                                <option value="needs_tags">Needs tags</option>
+                                <option value="tagged">Tags printed</option>
+                            </select>
                         </div>
                         
                         <!-- Customer Filter -->
@@ -762,6 +783,21 @@
                                 <i class="fas fa-times"></i> Clear Filters
                             </button>
                         </div>
+                        <div class="filter-item">
+                            <button type="button" class="btn btn-outline btn-sm" onclick="selectAllFilteredCompleted()">
+                                <i class="fas fa-check-double"></i> Select filtered
+                            </button>
+                        </div>
+                        <div class="filter-item">
+                            <button type="button" class="btn btn-outline btn-sm" onclick="clearCompletedSelection()">
+                                Clear selection
+                            </button>
+                        </div>
+                        <div class="filter-item">
+                            <button type="button" class="btn btn-primary btn-sm" onclick="openPriceTagsForSelection()">
+                                <i class="fas fa-tags"></i> Tags for selection
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -769,7 +805,7 @@
                 <div style="margin-bottom: 1rem; padding: 0 1rem;">
                     <div style="display: flex; align-items: center; gap: 0.5rem;">
                         <input type="checkbox" id="selectAllCheckbox" onchange="toggleSelectAll(this)" style="cursor: pointer;">
-                        <span style="cursor: pointer;" onclick="document.getElementById('selectAllCheckbox').click()">Select All Completed Items</span>
+                        <span style="cursor: pointer;" onclick="document.getElementById('selectAllCheckbox').click()">Select all visible items</span>
                     </div>
                 </div>
 
@@ -840,6 +876,10 @@
                             <div class="stat-number" id="completionRate">0%</div>
                             <div class="stat-label">Completion Rate</div>
                         </div>
+                        <div class="stat-card stat-card-link" id="consignmentAgingStatCard" role="button" tabindex="0" title="Open Completed tab — items on floor over 60 days" onclick="openCompletedAgingFilter()" onkeydown="if(event.key==='Enter')openCompletedAgingFilter()">
+                            <div class="stat-number" id="consignmentAging60Count">0</div>
+                            <div class="stat-label">On floor &gt; 60 days</div>
+                        </div>
                     </div>
 
                     <!-- Quick Reports Section -->
@@ -863,6 +903,9 @@
                             </button>
                             <button class="btn btn-outline" onclick="generateInventoryReport()">
                                 <i class="fas fa-boxes"></i> Inventory Status
+                            </button>
+                            <button type="button" class="btn btn-outline" onclick="openShopStatementImportModal()">
+                                <i class="fas fa-file-import"></i> Import shop statement
                             </button>
                         </div>
                     </div>
@@ -1909,8 +1952,31 @@
                 
                 <div class="form-group half-width">
                     <label for="editCompletedItemPrice">Price Each</label>
-                    <input type="number" id="editCompletedItemPrice" step="0.01" min="0" placeholder="0.00" oninput="calculateCompletedItemTotal()">
+                    <input type="number" id="editCompletedItemPrice" step="0.01" min="0" placeholder="0.00" oninput="calculateCompletedItemTotal(); updateCompletedPriceCalculator('edit');">
                 </div>
+
+                <fieldset class="completed-price-calc">
+                    <legend><i class="fas fa-calculator"></i> Suggested list price</legend>
+                    <div class="form-group half-width">
+                        <label for="editCompletedCalcSupply">Supply / blank cost $</label>
+                        <input type="number" id="editCompletedCalcSupply" step="0.01" min="0" placeholder="0.00" oninput="updateCompletedPriceCalculator('edit')">
+                    </div>
+                    <div class="form-group half-width">
+                        <label for="editCompletedCalcHours">Labor hours</label>
+                        <input type="number" id="editCompletedCalcHours" step="0.25" min="0" placeholder="0" oninput="updateCompletedPriceCalculator('edit')">
+                    </div>
+                    <div class="form-group half-width">
+                        <label for="editCompletedCalcRate">Target $/hr</label>
+                        <input type="number" id="editCompletedCalcRate" step="1" min="0" placeholder="25" oninput="updateCompletedPriceCalculator('edit')">
+                    </div>
+                    <div class="form-group half-width">
+                        <label for="editCompletedCalcV2v">Expected vendor discount %</label>
+                        <input type="number" id="editCompletedCalcV2v" step="0.1" min="0" max="100" value="0" oninput="updateCompletedPriceCalculator('edit')">
+                    </div>
+                    <p class="form-help-tight">Shop commission (<span id="editCompletedCalcCommissionLabel">10</span>%) is on the monthly statement — not added to tag price.</p>
+                    <p class="completed-price-calc-suggested" id="editCompletedCalcSuggested" aria-live="polite">Suggested tag price: —</p>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="applyCompletedPriceCalculator('edit')">Apply to price</button>
+                </fieldset>
                 
                 <div class="form-group half-width">
                     <label for="editCompletedItemTotal">Total Price (calculated)</label>
@@ -2019,8 +2085,31 @@
                 
                 <div class="form-group half-width">
                     <label for="addCompletedItemPrice">Price Each</label>
-                    <input type="number" id="addCompletedItemPrice" step="0.01" min="0" placeholder="0.00" oninput="calculateAddCompletedItemTotal()">
+                    <input type="number" id="addCompletedItemPrice" step="0.01" min="0" placeholder="0.00" oninput="calculateAddCompletedItemTotal(); updateCompletedPriceCalculator('add');">
                 </div>
+
+                <fieldset class="completed-price-calc">
+                    <legend><i class="fas fa-calculator"></i> Suggested list price</legend>
+                    <div class="form-group half-width">
+                        <label for="addCompletedCalcSupply">Supply / blank cost $</label>
+                        <input type="number" id="addCompletedCalcSupply" step="0.01" min="0" placeholder="0.00" oninput="updateCompletedPriceCalculator('add')">
+                    </div>
+                    <div class="form-group half-width">
+                        <label for="addCompletedCalcHours">Labor hours</label>
+                        <input type="number" id="addCompletedCalcHours" step="0.25" min="0" placeholder="0" oninput="updateCompletedPriceCalculator('add')">
+                    </div>
+                    <div class="form-group half-width">
+                        <label for="addCompletedCalcRate">Target $/hr</label>
+                        <input type="number" id="addCompletedCalcRate" step="1" min="0" placeholder="25" oninput="updateCompletedPriceCalculator('add')">
+                    </div>
+                    <div class="form-group half-width">
+                        <label for="addCompletedCalcV2v">Expected vendor discount %</label>
+                        <input type="number" id="addCompletedCalcV2v" step="0.1" min="0" max="100" value="0" oninput="updateCompletedPriceCalculator('add')">
+                    </div>
+                    <p class="form-help-tight">Shop commission (<span id="addCompletedCalcCommissionLabel">10</span>%) is on the monthly statement — not added to tag price.</p>
+                    <p class="completed-price-calc-suggested" id="addCompletedCalcSuggested" aria-live="polite">Suggested tag price: —</p>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="applyCompletedPriceCalculator('add')">Apply to price</button>
+                </fieldset>
                 
                 <div class="form-group half-width">
                     <label for="addCompletedItemTotal">Total Price (calculated)</label>
@@ -2597,6 +2686,99 @@
                     </button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- WIP status picker -->
+    <div id="wipStatusModal" class="modal">
+        <div class="modal-content">
+            <span class="close" onclick="closeModal('wipStatusModal')">&times;</span>
+            <h3><i class="fas fa-tasks"></i> Update status</h3>
+            <form id="wipStatusForm" class="modal-form" novalidate>
+                <input type="hidden" id="wipStatusIndex" value="">
+                <p id="wipStatusItemLabel" class="form-help-block"></p>
+                <div class="form-group half-width">
+                    <label for="wipStatus">Status</label>
+                    <select id="wipStatus" onchange="toggleProjectSaleDateField('wip'); syncGiftStatusFromSelect('wipStatus', 'wipIsGift')">
+                        <option value="pending">Pending</option>
+                        <option value="in-progress">In Progress</option>
+                        <option value="completed">Completed</option>
+                        <option value="gift">Gift</option>
+                        <option value="sold">Sold</option>
+                    </select>
+                </div>
+                <div class="form-group half-width" id="wipSaleDateGroup" style="display: none;">
+                    <label for="wipSaleDate">Sale date</label>
+                    <input type="date" id="wipSaleDate">
+                    <small class="form-help">Used when you save as Sold here. For V2V or bin pricing, choose Sold then finish in the sale dialog.</small>
+                </div>
+                <div class="form-group full-width">
+                    <label class="checkbox-label" style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                        <input type="checkbox" id="wipIsGift" onchange="applyGiftRestrictionsToProjectStatusSelect('wipStatus', this.checked); syncGiftStatusFromSelect('wipStatus', 'wipIsGift')">
+                        <span>This is a gift (never sold)</span>
+                    </label>
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('wipStatusModal')">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save status</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Quick add completed item -->
+    <div id="quickAddCompletedModal" class="modal">
+        <div class="modal-content">
+            <span class="close" onclick="closeModal('quickAddCompletedModal')">&times;</span>
+            <h3><i class="fas fa-bolt"></i> Quick add — booth item</h3>
+            <form id="quickAddCompletedForm" class="modal-form" novalidate>
+                <div class="form-group full-width">
+                    <label for="quickAddDescription">Description *</label>
+                    <input type="text" id="quickAddDescription" required placeholder="e.g. Hoop – floral monogram">
+                </div>
+                <div class="form-group half-width">
+                    <label for="quickAddPrice">List price $</label>
+                    <input type="number" id="quickAddPrice" step="0.01" min="0" placeholder="0.00">
+                </div>
+                <div class="form-group half-width">
+                    <label for="quickAddCustomer">Shop / customer</label>
+                    <select id="quickAddCustomer">
+                        <option value="">Select customer</option>
+                    </select>
+                </div>
+                <div class="form-group full-width">
+                    <label for="quickAddPhoto">Photo (optional)</label>
+                    <input type="file" id="quickAddPhoto" accept="image/*">
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('quickAddCompletedModal')">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save on floor</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Import shop statement -->
+    <div id="shopStatementImportModal" class="modal">
+        <div class="modal-content modal-wide">
+            <span class="close" onclick="closeModal('shopStatementImportModal')">&times;</span>
+            <h3><i class="fas fa-file-import"></i> Import shop statement</h3>
+            <p class="form-help-block">Paste HTML or plain text from the shop email. Nothing is saved until you confirm matches below.</p>
+            <div class="form-group half-width">
+                <label for="shopStatementSaleDate">Statement / sale date</label>
+                <input type="date" id="shopStatementSaleDate">
+            </div>
+            <div class="form-group full-width">
+                <label for="shopStatementPaste">Statement text or HTML</label>
+                <textarea id="shopStatementPaste" rows="8" placeholder="Paste statement lines here…"></textarea>
+            </div>
+            <div class="form-actions">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('shopStatementImportModal')">Cancel</button>
+                <button type="button" class="btn btn-primary" onclick="parseShopStatementPaste()">
+                    <i class="fas fa-search"></i> Parse lines
+                </button>
+            </div>
+            <div id="shopStatementPreview" class="shop-statement-preview" hidden></div>
         </div>
     </div>
 

@@ -9732,3 +9732,102 @@ body {
     width: 18px;
     height: 18px;
 }
+
+.completed-floor-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin: 0 1rem 1rem;
+    padding: 0.75rem 1rem;
+    background: #f4f8f6;
+    border-radius: 8px;
+    border: 1px solid #dfe9e4;
+    font-size: 0.95rem;
+}
+
+.completed-floor-summary .floor-stat strong {
+    color: var(--primary-color, #2d6a4f);
+}
+
+.completed-item-floor-badge,
+.completed-item-sold-badge {
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    padding: 0.15rem 0.45rem;
+    border-radius: 4px;
+    margin-left: 0.5rem;
+    vertical-align: middle;
+}
+
+.completed-item-floor-badge {
+    background: #e8f5e9;
+    color: #2e7d32;
+}
+
+.completed-item-sold-badge {
+    background: #e3f2fd;
+    color: #1565c0;
+}
+
+.completed-item-tag-hint {
+    font-size: 0.75rem;
+    color: #888;
+}
+
+.completed-price-calc {
+    grid-column: 1 / -1;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    padding: 0.75rem 1rem;
+    margin: 0.5rem 0;
+}
+
+.completed-price-calc-suggested {
+    font-weight: 600;
+    margin: 0.5rem 0;
+}
+
+.consignment-timing-stats {
+    margin: 1.25rem 0;
+    padding: 1rem;
+    background: #fafafa;
+    border-radius: 8px;
+    border: 1px solid #eee;
+}
+
+.consignment-timing-stats .financial-stats {
+    margin-top: 0.75rem;
+}
+
+.stat-card-link {
+    cursor: pointer;
+    transition: box-shadow 0.15s ease;
+}
+
+.stat-card-link:hover {
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.shop-statement-preview {
+    margin-top: 1rem;
+    max-height: 50vh;
+    overflow: auto;
+}
+
+.shop-statement-preview table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.shop-statement-preview th,
+.shop-statement-preview td {
+    border: 1px solid #ddd;
+    padding: 0.4rem 0.5rem;
+    text-align: left;
+}
+
+.modal-wide {
+    max-width: 720px;
+}

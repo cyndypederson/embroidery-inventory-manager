@@ -692,6 +692,28 @@ app.post('/api/snapshot', requireSessionAuth, async (req, res) => {
     }
 });
 
+const { parseKeeraEmail } = require('./lib/email-sales/parser');
+
+app.post('/api/shop-statement/parse', requireSessionAuth, async (req, res) => {
+    try {
+        const { html, text, subject, dateSold } = req.body || {};
+        if (!html && !text) {
+            return res.status(400).json({ error: 'html or text is required' });
+        }
+        const parsed = await parseKeeraEmail({
+            subject: subject || 'Monthly shop sales',
+            html: html || '',
+            text: text || '',
+            date: dateSold || null,
+            emailDate: dateSold || null
+        });
+        res.json(parsed);
+    } catch (error) {
+        console.error('Shop statement parse error:', error);
+        res.status(500).json({ error: 'Failed to parse statement' });
+    }
+});
+
 function markLegacyCollectionApi(res) {
     res.setHeader('X-Deprecated-Api', 'Use GET/POST /api/snapshot instead');
 }

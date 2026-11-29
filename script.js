@@ -395,6 +395,10 @@ function saveCurrentFilters(tabName) {
     if (tabName === 'completed') {
         const dateFilter = document.getElementById('completedDateFilter');
         if (dateFilter) filters.date = dateFilter.value;
+        const floorFilter = document.getElementById('completedFloorStatusFilter');
+        if (floorFilter) filters.floorStatus = floorFilter.value;
+        const tagsFilter = document.getElementById('completedTagsFilter');
+        if (tagsFilter) filters.tags = tagsFilter.value;
     }
     
     if (tabName === 'sales') {
@@ -464,6 +468,14 @@ function restoreFilters(tabName) {
     if (tabName === 'completed' && filters.date !== undefined) {
         const dateFilter = document.getElementById('completedDateFilter');
         if (dateFilter) dateFilter.value = filters.date;
+    }
+    if (tabName === 'completed' && filters.floorStatus !== undefined) {
+        const floorFilter = document.getElementById('completedFloorStatusFilter');
+        if (floorFilter) floorFilter.value = filters.floorStatus;
+    }
+    if (tabName === 'completed' && filters.tags !== undefined) {
+        const tagsFilter = document.getElementById('completedTagsFilter');
+        if (tagsFilter) tagsFilter.value = filters.tags;
     }
     
     if (tabName === 'sales') {
@@ -6684,6 +6696,16 @@ function initializeApp() {
         addCompletedItemForm.addEventListener('submit', handleAddCompletedItem);
         console.log('Add completed item form event listener added');
     }
+
+    const quickAddCompletedForm = document.getElementById('quickAddCompletedForm');
+    if (quickAddCompletedForm) {
+        quickAddCompletedForm.addEventListener('submit', handleQuickAddCompletedItem);
+    }
+
+    const wipStatusForm = document.getElementById('wipStatusForm');
+    if (wipStatusForm) {
+        wipStatusForm.addEventListener('submit', applyWIPStatusFromModal);
+    }
     
     // Close button event listeners are handled by onclick attributes in HTML
 
@@ -7416,12 +7438,15 @@ async function handleEditCompletedItem(e) {
         return;
     }
 
+    const oldPrice = inventory[index].price;
+    const newPrice = toEditablePrice(getElementValue('editCompletedItemPrice'));
+
     // Update the item
     inventory[index] = {
         ...inventory[index],
         description: description.trim(),
         quantity: parseInt(getElementValue('editCompletedItemQuantity')) || 1,
-        price: toEditablePrice(getElementValue('editCompletedItemPrice')),
+        price: newPrice,
         customer: applyTenantCustomerDefault(getElementValue('editCompletedItemCustomer')),
         location: getElementValue('editCompletedItemLocation'),
         notes: getElementValue('editCompletedItemNotes'),
@@ -7432,6 +7457,10 @@ async function handleEditCompletedItem(e) {
         photo: inventory[index].photo,
         imageData: inventory[index].imageData
     };
+
+    if (!isGift && !isSold) {
+        appendCompletedPriceHistory(inventory[index], oldPrice, newPrice);
+    }
 
     if (isSold) {
         if (v2vOn) {
@@ -7513,7 +7542,8 @@ async function handleAddCompletedItem(e) {
         type: 'project',
         isGift: isGift,
         createdAt: new Date().toISOString(),
-        dateAdded: new Date().toISOString()
+        dateAdded: new Date().toISOString(),
+        dateCompleted: isGift ? undefined : new Date().toISOString()
     };
 
     const newItems = expandQuantityIntoIndividualRecords(newItem, quantity);
@@ -11990,6 +12020,9 @@ async function printPriceTagsFromPreview() {
     await waitForPriceTagImages(preview);
     document.body.classList.add('printing-price-tags');
     document.body.classList.remove('printing-logo-tags', 'printing-invoice');
+    pendingTagsPrintedStamp = getPriceTagSourceFromForm() === 'selected'
+        && getSelectedCompletedItems().length > 0;
+    window.addEventListener('afterprint', stampTagsPrintedAfterPrint, { once: true });
     window.print();
 }
 
@@ -14032,8 +14065,15 @@ async function quickStatusChange(index, newStatus) {
     
     inventory[index].status = newStatus;
     if (newStatus === 'gift') inventory[index].isGift = true;
+    if (newStatus === 'completed' && !inventory[index].isGift && !inventory[index].dateCompleted) {
+        inventory[index].dateCompleted = new Date().toISOString();
+    }
     await saveData();
     loadInventoryTable();
+    if (typeof loadWIPTab === 'function') loadWIPTab();
+    if (typeof loadCompletedItemsTable === 'function' && (newStatus === 'completed' || newStatus === 'gift')) {
+        loadCompletedItemsTable();
+    }
     if (typeof loadProjectsCards === 'function') {
         loadProjectsCards();
     }
@@ -14601,11 +14641,13 @@ async function proceedWithDeletion(itemIdOrIndex) {
             // Still reload the tables even if save failed
             loadInventoryTable();
             loadInventoryItemsTable();
+            if (typeof loadWIPTab === 'function') loadWIPTab();
             return;
         }
         
         loadInventoryTable();
         loadInventoryItemsTable(); // Also reload inventory items table
+        if (typeof loadWIPTab === 'function') loadWIPTab();
         
         // Expanded customer groups will be restored automatically by loadInventoryTable()
         
@@ -15644,6 +15686,8 @@ function updateDashboardStatsFromFiltered(filteredData) {
 
     const completionRate = totalProjects > 0 ? (completedProjects / totalProjects * 100) : 0;
 
+    updateConsignmentAgingStatCard();
+
     const totalProjectsEl = document.getElementById('totalProjects');
     if (!totalProjectsEl) return;
     totalProjectsEl.textContent = totalProjects;
@@ -16079,11 +16123,18 @@ function generateMonthlyShopReport() {
         ? `<p class="report-scope-note">Month/year pre-filled from report date filters (${monthNames[filterPeriod.month - 1]} ${filterPeriod.year}).</p>`
         : '';
 
+    const consignmentStats = computeConsignmentTimingStats({
+        customer: selectedCustomer,
+        year: Number(selectedYear),
+        month: selectedMonth ? Number(selectedMonth) : null
+    });
+
     reportContent.innerHTML = `
         <div class="financial-report monthly-shop-report">
             <h2>Monthly Shop Statement</h2>
             ${filterHint}
             <p>Each sale line counts at its register amount (listed price minus any vendor discount). Monthly shop commission is calculated on that month’s total — not per item. Subtract the vendor fee for your payout. Negative totals show in parentheses.</p>
+            ${renderConsignmentTimingStatsBlock(consignmentStats, selectedCustomer ? `Consignment timing — ${selectedCustomer}` : 'Consignment timing')}
             <div class="shop-statement-controls no-print">
                 <div>
                     <label for="shopReportYear">Year</label>
@@ -16386,11 +16437,21 @@ function generateSalesReport() {
                 </tr>`;
             }).join('');
 
+    const salesBounds = resolveReportPeriodBounds(filters);
+    const consignmentStats = computeConsignmentTimingStats({
+        customer: filters.shopOrCustomer || filters.location || '',
+        year: salesBounds ? salesBounds.start.getFullYear() : null,
+        month: salesBounds && salesBounds.start.getMonth() === salesBounds.end.getMonth()
+            ? salesBounds.start.getMonth() + 1
+            : null
+    });
+
     reportContent.innerHTML = `
         <div class="sales-report">
             <h2>🧾 Sales Report</h2>
             ${generateReportScopeNote(filters, filteredData)}
             ${generateSalesReportEmptyState(filters, filteredSales)}
+            ${renderConsignmentTimingStatsBlock(consignmentStats, 'Consignment timing (filtered scope)')}
             <div class="financial-stats">
                 <div class="stat-card">
                     <div class="stat-number">$${filteredData.totalRevenue.toFixed(2)}</div>
@@ -16917,6 +16978,9 @@ function loadWIPGrid(wipItems) {
                     <button class="btn btn-info" onclick="updateWIPStatus(${originalIndex})">
                         <i class="fas fa-arrow-right"></i> Update Status
                     </button>
+                    <button type="button" class="btn btn-danger" onclick="deleteItem(${originalIndex})" title="Delete">
+                        <i class="fas fa-trash"></i> Delete
+                    </button>
                 </div>
             </div>
         `;
@@ -16988,47 +17052,102 @@ function markAllWIPComplete() {
 }
 
 function updateWIPStatus(index) {
-    console.log('🔄 updateWIPStatus called with index:', index);
-    
+    openWIPStatusModal(index);
+}
+
+function openWIPStatusModal(index) {
     const item = inventory[index];
-    const currentStatus = item.status;
-    
-    console.log('📝 Current item:', item);
-    console.log('📝 Current status:', currentStatus);
-    
-    let newStatus;
-    if (currentStatus === 'pending') {
-        newStatus = 'in-progress';
-    } else if (currentStatus === 'in-progress') {
-        newStatus = item.isGift ? 'gift' : 'completed';
-    } else {
-        showNotification('Item is not in a work in progress status', 'info');
+    if (!item) {
+        showNotification('Item not found', 'error');
         return;
     }
-    
-    console.log('📝 New status will be:', newStatus);
-    
-    if (confirm(`Mark "${item.name || item.description}" as ${newStatus.replace('-', ' ')}?`)) {
-        // Store expanded customer groups before updating
-        const expandedCustomers = getCurrentlyExpandedCustomerGroups();
-        
-        item.status = newStatus;
-        if (newStatus === 'gift') item.isGift = true;
-        
-        saveData();
-        console.log('💾 Data saved');
-        
-        loadWIPTab();
-        console.log('🔄 WIP tab reloaded');
-        
-        loadInventoryTable();
-        console.log('🔄 Inventory table reloaded');
-        
-        // Restore expanded customer groups after reload
-        restoreExpandedCustomerGroups(expandedCustomers);
-        
-        showNotification(`Item marked as ${newStatus.replace('-', ' ')}!`, 'success');
+    if (item.status !== 'pending' && item.status !== 'in-progress') {
+        showNotification('Only pending or in-progress items appear on WIP', 'info');
+        return;
     }
+
+    const indexField = document.getElementById('wipStatusIndex');
+    if (indexField) indexField.value = String(index);
+
+    const label = document.getElementById('wipStatusItemLabel');
+    if (label) {
+        label.textContent = item.description || item.name || 'Untitled';
+    }
+
+    const statusEl = document.getElementById('wipStatus');
+    if (statusEl) {
+        statusEl.value = item.isGift || item.status === 'gift' ? 'gift' : (item.status || 'pending');
+    }
+
+    const giftEl = document.getElementById('wipIsGift');
+    if (giftEl) {
+        giftEl.checked = !!(item.isGift || item.status === 'gift');
+    }
+    applyGiftRestrictionsToProjectStatusSelect('wipStatus', giftEl?.checked);
+
+    const saleDateEl = document.getElementById('wipSaleDate');
+    const linkedSale = findSaleForInventoryItem(item, index);
+    if (saleDateEl) {
+        saleDateEl.value = linkedSale?.dateSold || item.dateSold || getLocalISODate();
+    }
+    toggleProjectSaleDateField('wip');
+
+    const modal = document.getElementById('wipStatusModal');
+    if (modal) modal.style.display = 'block';
+}
+
+async function applyWIPStatusFromModal(e) {
+    e.preventDefault();
+
+    const index = parseInt(document.getElementById('wipStatusIndex')?.value, 10);
+    if (!Number.isFinite(index) || index < 0 || index >= inventory.length) {
+        showNotification('Invalid item', 'error');
+        return;
+    }
+
+    const item = inventory[index];
+    const statusPick = document.getElementById('wipStatus')?.value || 'pending';
+    const isGift = document.getElementById('wipIsGift')?.checked === true;
+
+    if (isGift && statusPick === 'sold') {
+        showNotification('Gift projects cannot be marked as sold.', 'error');
+        return;
+    }
+
+    if (statusPick === 'sold') {
+        closeModal('wipStatusModal');
+        openMarkAsSoldModal(index);
+        return;
+    }
+
+    const resolved = resolveGiftProjectStatus(statusPick, isGift);
+    const expandedCustomers = getCurrentlyExpandedCustomerGroups();
+
+    inventory[index].status = resolved.status;
+    inventory[index].isGift = resolved.isGift;
+
+    if (resolved.status === 'completed' && !resolved.isGift && !inventory[index].dateCompleted) {
+        inventory[index].dateCompleted = new Date().toISOString();
+    }
+
+    await saveData();
+    closeModal('wipStatusModal');
+
+    loadWIPTab();
+    loadInventoryTable();
+    if (typeof loadProjectsCards === 'function') loadProjectsCards();
+    if (typeof loadCompletedItemsTable === 'function') loadCompletedItemsTable();
+    updateDashboardStats();
+    restoreExpandedCustomerGroups(expandedCustomers);
+
+    const statusNames = {
+        pending: 'Pending',
+        'in-progress': 'In Progress',
+        completed: 'Completed',
+        gift: 'Gift',
+        sold: 'Sold'
+    };
+    showNotification(`Status set to ${statusNames[resolved.status] || resolved.status}`, 'success');
 }
 
 // Mobile Confirmation Dialog
@@ -18258,6 +18377,551 @@ document.addEventListener('DOMContentLoaded', async function() {
     setTimeout(setupOCRFunctionality, 100);
 });
 
+// ===== CONSIGNMENT / COMPLETED FLOOR HELPERS =====
+
+function isCompletedConsignmentItem(item) {
+    if (!item || item.isGift || item.status === 'gift') return false;
+    return item.status === 'completed' || item.status === 'sold';
+}
+
+function getInventoryFloorStartDate(item) {
+    const raw = item?.dateCompleted || item?.dateAdded || item?.invoicedDate;
+    if (!raw) return null;
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function daysBetweenDates(start, end) {
+    if (!start || !end) return null;
+    const ms = end.getTime() - start.getTime();
+    if (!Number.isFinite(ms)) return null;
+    return Math.max(0, Math.floor(ms / (24 * 60 * 60 * 1000)));
+}
+
+function getDaysOnFloorForItem(item, index) {
+    const start = getInventoryFloorStartDate(item);
+    if (!start) return null;
+    if (item.status === 'sold') {
+        const sale = findSaleForInventoryItem(item, index);
+        const soldRaw = sale?.dateSold || item.dateSold;
+        if (!soldRaw) return null;
+        const sold = new Date(soldRaw);
+        return Number.isNaN(sold.getTime()) ? null : daysBetweenDates(start, sold);
+    }
+    return daysBetweenDates(start, new Date());
+}
+
+function medianOfNumbers(values) {
+    if (!values.length) return null;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function computeConsignmentTimingStats(options = {}) {
+    const customer = options.customer || '';
+    const year = options.year != null ? Number(options.year) : null;
+    const month = options.month != null ? Number(options.month) : null;
+
+    const onFloor = inventory.filter(item => {
+        if (item.status !== 'completed' || item.isGift) return false;
+        if (customer && item.customer !== customer) return false;
+        return true;
+    });
+
+    const aging = { over30: 0, over60: 0, over90: 0 };
+    onFloor.forEach((item, idx) => {
+        const index = inventory.indexOf(item);
+        const days = getDaysOnFloorForItem(item, index >= 0 ? index : idx);
+        if (days == null) return;
+        if (days > 30) aging.over30 += 1;
+        if (days > 60) aging.over60 += 1;
+        if (days > 90) aging.over90 += 1;
+    });
+
+    const periodSales = (sales || []).filter(sale => {
+        if (!sale.dateSold) return false;
+        const parts = getSaleDateParts(sale.dateSold);
+        if (!parts) return false;
+        if (year != null && parts.year !== year) return false;
+        if (month != null && parts.month !== month) return false;
+        if (customer && sale.customer !== customer) return false;
+        return true;
+    });
+
+    const daysSamples = [];
+    periodSales.forEach(sale => {
+        const idx = sale.itemIndex != null ? sale.itemIndex : inventory.findIndex(i => i._id && sale.inventoryItemId === i._id);
+        const item = idx >= 0 ? inventory[idx] : null;
+        if (!item) return;
+        const days = getDaysOnFloorForItem(item, idx);
+        if (days != null) daysSamples.push(days);
+    });
+
+    const avgDays = daysSamples.length
+        ? daysSamples.reduce((a, b) => a + b, 0) / daysSamples.length
+        : null;
+    const medianDays = medianOfNumbers(daysSamples);
+
+    const soldInPeriod = periodSales.length;
+    const onFloorAtPeriod = onFloor.length;
+    const sellThroughPct = (soldInPeriod + onFloorAtPeriod) > 0
+        ? (soldInPeriod / (soldInPeriod + onFloorAtPeriod)) * 100
+        : null;
+
+    return {
+        aging,
+        avgDays,
+        medianDays,
+        sellThroughPct,
+        soldInPeriod,
+        onFloorCount: onFloorAtPeriod,
+        daysSampleCount: daysSamples.length
+    };
+}
+
+function renderConsignmentTimingStatsBlock(stats, title) {
+    const avg = stats.avgDays != null ? `${stats.avgDays.toFixed(1)} days` : '—';
+    const med = stats.medianDays != null ? `${stats.medianDays.toFixed(1)} days` : '—';
+    const st = stats.sellThroughPct != null ? `${stats.sellThroughPct.toFixed(0)}%` : '—';
+    return `
+        <div class="consignment-timing-stats">
+            <h3>${SecurityManager.escapeHtml(title || 'Consignment timing')}</h3>
+            <p class="form-help-tight">Days on floor = finished date → sale date (unsold items use today).</p>
+            <div class="financial-stats">
+                <div class="stat-card">
+                    <div class="stat-number">${avg}</div>
+                    <div class="stat-label">Avg days to sell (${stats.daysSampleCount})</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">${med}</div>
+                    <div class="stat-label">Median days to sell</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">${st}</div>
+                    <div class="stat-label">Sell-through (period)</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">${stats.aging.over60}</div>
+                    <div class="stat-label">On floor &gt; 60 days now</div>
+                </div>
+            </div>
+            <p class="form-help-tight">Aging on floor now: ${stats.aging.over30} over 30d · ${stats.aging.over60} over 60d · ${stats.aging.over90} over 90d · ${stats.onFloorCount} total unsold</p>
+        </div>`;
+}
+
+function updateCompletedFloorSummary() {
+    const el = document.getElementById('completedFloorSummary');
+    if (!el) return;
+    const customer = document.getElementById('completedCustomerFilter')?.value || '';
+    let onFloor = inventory.filter(item => item.status === 'completed' && !item.isGift);
+    if (customer) onFloor = onFloor.filter(i => i.customer === customer);
+    const count = onFloor.length;
+    const value = onFloor.reduce((s, i) => s + (parseFloat(i.price) || 0) * (i.quantity || 1), 0);
+    const needsTags = onFloor.filter(i => !i.tagsPrintedAt).length;
+    el.innerHTML = `
+        <span class="floor-stat"><strong>${count}</strong> on the floor</span>
+        <span class="floor-stat">List value <strong>$${value.toFixed(2)}</strong></span>
+        <span class="floor-stat"><strong>${needsTags}</strong> need tags</span>`;
+}
+
+function updateConsignmentAgingStatCard() {
+    const el = document.getElementById('consignmentAging60Count');
+    if (!el) return;
+    let count = 0;
+    inventory.forEach((item, index) => {
+        if (item.status !== 'completed' || item.isGift) return;
+        const days = getDaysOnFloorForItem(item, index);
+        if (days != null && days > 60) count += 1;
+    });
+    el.textContent = String(count);
+}
+
+function openCompletedAgingFilter() {
+    switchTab('completed');
+    const floor = document.getElementById('completedFloorStatusFilter');
+    if (floor) floor.value = 'on_floor';
+    const tags = document.getElementById('completedTagsFilter');
+    if (tags) tags.value = '';
+    filterCompletedItems();
+}
+
+function getCompletedItemStatusBadgeHtml(item) {
+    if (item.status === 'sold') {
+        return '<span class="completed-item-sold-badge">Sold</span>';
+    }
+    return '<span class="completed-item-floor-badge">On floor</span>';
+}
+
+function getCompletedItemTagHintHtml(item) {
+    if (item.status !== 'completed') return '';
+    return item.tagsPrintedAt
+        ? '<div class="completed-item-tag-hint">Tags printed</div>'
+        : '<div class="completed-item-tag-hint">Needs tags</div>';
+}
+
+function getCompletedMarkSoldButtonHtml(item, actualIndex, isGiftProject) {
+    if (isGiftProject || item.status === 'sold') return '';
+    return `
+                    <button class="btn btn-sm btn-success" onclick="markAsSold(${actualIndex})" title="Mark as Sold">
+                        <i class="fas fa-dollar-sign"></i> Mark as Sold
+                    </button>`;
+}
+
+function getCompletedShareButtonHtml(actualIndex) {
+    return `<button type="button" class="btn btn-sm btn-outline" onclick="exportCompletedItemShare(${actualIndex})" title="Copy post text">
+                        <i class="fas fa-share-alt"></i></button>`;
+}
+
+function selectAllFilteredCompleted() {
+    const checkboxes = document.querySelectorAll('.completed-item-card-checkbox');
+    checkboxes.forEach(cb => { cb.checked = true; });
+    const selectAll = document.getElementById('selectAllCheckbox');
+    if (selectAll) selectAll.checked = checkboxes.length > 0;
+    updateInvoiceSelection();
+}
+
+function clearCompletedSelection() {
+    const checkboxes = document.querySelectorAll('.completed-item-card-checkbox');
+    checkboxes.forEach(cb => {
+        cb.checked = false;
+        const card = cb.closest('.completed-item-card');
+        if (card) card.classList.remove('selected');
+    });
+    const selectAll = document.getElementById('selectAllCheckbox');
+    if (selectAll) selectAll.checked = false;
+    selectedCompletedItems.clear();
+    const summaryDiv = document.getElementById('invoiceSummary');
+    if (summaryDiv) summaryDiv.style.display = 'none';
+    updateInvoiceSelection();
+}
+
+function openPriceTagsForSelection() {
+  openPriceTagModal();
+}
+
+let pendingTagsPrintedStamp = false;
+
+async function stampTagsPrintedAfterPrint() {
+    if (!pendingTagsPrintedStamp) return;
+    pendingTagsPrintedStamp = false;
+    const checkboxes = document.querySelectorAll('.completed-item-card-checkbox:checked');
+    const now = new Date().toISOString();
+    let updated = 0;
+    checkboxes.forEach(checkbox => {
+        const actualIndex = parseInt(checkbox.dataset.actualIndex, 10);
+        if (Number.isNaN(actualIndex) || actualIndex < 0 || actualIndex >= inventory.length) return;
+        const item = inventory[actualIndex];
+        if (item && item.status === 'completed' && !item.isGift) {
+            inventory[actualIndex].tagsPrintedAt = now;
+            updated += 1;
+        }
+    });
+    if (updated > 0) {
+        await saveData();
+        loadCompletedItemsTable();
+        showNotification(`Marked ${updated} item(s) as tags printed`, 'success');
+    }
+}
+
+function appendCompletedPriceHistory(item, oldPrice, newPrice) {
+    const oldN = parseFloat(oldPrice) || 0;
+    const newN = parseFloat(newPrice) || 0;
+    if (Math.abs(oldN - newN) < 0.001) return;
+    if (item.status !== 'completed') return;
+    if (!item.priceHistory) item.priceHistory = [];
+    const line = `${getLocalISODate()}: $${oldN.toFixed(2)} → $${newN.toFixed(2)}`;
+    item.priceHistory.push(line);
+    const historyNote = `Price history: ${line}`;
+    item.notes = item.notes ? `${item.notes}\n${historyNote}` : historyNote;
+}
+
+function completedPriceCalcIds(mode) {
+    const prefix = mode === 'edit' ? 'editCompleted' : 'addCompleted';
+    return {
+        supply: `${prefix}CalcSupply`,
+        hours: `${prefix}CalcHours`,
+        rate: `${prefix}CalcRate`,
+        v2v: `${prefix}CalcV2v`,
+        suggested: `${prefix}CalcSuggested`,
+        price: mode === 'edit' ? 'editCompletedItemPrice' : 'addCompletedItemPrice',
+        commissionLabel: `${prefix}CalcCommissionLabel`
+    };
+}
+
+function updateCompletedPriceCalculator(mode) {
+    const ids = completedPriceCalcIds(mode);
+    const supply = parseFloat(document.getElementById(ids.supply)?.value) || 0;
+    const hours = parseFloat(document.getElementById(ids.hours)?.value) || 0;
+    const rate = parseFloat(document.getElementById(ids.rate)?.value) || 0;
+    const v2v = parseFloat(document.getElementById(ids.v2v)?.value) || 0;
+    const labor = hours * rate;
+    const base = supply + labor;
+    const suggested = v2v > 0 ? base / (1 - v2v / 100) : base;
+    const el = document.getElementById(ids.suggested);
+    const commEl = document.getElementById(ids.commissionLabel);
+    if (commEl) commEl.textContent = String(SHOP_VENDOR_AUTO_COMMISSION_PERCENT);
+    if (!el) return;
+    if (base <= 0) {
+        el.textContent = 'Suggested tag price: —';
+        return;
+    }
+    el.textContent = `Suggested tag price: $${suggested.toFixed(2)} (cost $${supply.toFixed(2)} + labor $${labor.toFixed(2)}${v2v > 0 ? `, +${v2v}% vendor buffer` : ''})`;
+    el.dataset.suggestedPrice = String(suggested.toFixed(2));
+}
+
+function applyCompletedPriceCalculator(mode) {
+    const ids = completedPriceCalcIds(mode);
+    const el = document.getElementById(ids.suggested);
+    const suggested = parseFloat(el?.dataset.suggestedPrice);
+    if (!Number.isFinite(suggested) || suggested <= 0) {
+        updateCompletedPriceCalculator(mode);
+        const retry = parseFloat(el?.dataset.suggestedPrice);
+        if (!Number.isFinite(retry)) {
+            showNotification('Enter supply cost and/or labor first', 'warning');
+            return;
+        }
+        setPriceFieldValue(ids.price, retry);
+    } else {
+        setPriceFieldValue(ids.price, suggested);
+    }
+    if (mode === 'edit') calculateCompletedItemTotal();
+    else calculateAddCompletedItemTotal();
+}
+
+function readImageFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+    });
+}
+
+async function openQuickAddCompletedItem() {
+    if (!await requireAuthentication('quick-add a completed item')) return;
+    const form = document.getElementById('quickAddCompletedForm');
+    if (form) form.reset();
+    populateCustomerSelect('quickAddCustomer');
+    const modal = document.getElementById('quickAddCompletedModal');
+    if (modal) modal.style.display = 'block';
+}
+
+async function handleQuickAddCompletedItem(e) {
+    e.preventDefault();
+    const description = document.getElementById('quickAddDescription')?.value?.trim();
+    if (!description) {
+        showNotification('Description is required', 'error');
+        return;
+    }
+    const price = parseFloat(document.getElementById('quickAddPrice')?.value) || 0;
+    const customer = applyTenantCustomerDefault(document.getElementById('quickAddCustomer')?.value || '');
+    const fileInput = document.getElementById('quickAddPhoto');
+    const file = fileInput?.files?.[0];
+    let photoData = null;
+    if (file) {
+        try {
+            photoData = await readImageFileAsDataUrl(file);
+        } catch (_) {
+            showNotification('Could not read photo — item saved without it', 'warning');
+        }
+    }
+    const now = new Date().toISOString();
+    const newItem = {
+        description,
+        name: description,
+        quantity: 1,
+        price,
+        totalValue: price,
+        customer,
+        status: 'completed',
+        type: 'project',
+        isGift: false,
+        dateAdded: now,
+        dateCompleted: now,
+        createdAt: now
+    };
+    if (photoData) {
+        newItem.photo = photoData;
+        newItem.imageData = photoData;
+    }
+    inventory.push(newItem);
+    await saveData();
+    closeModal('quickAddCompletedModal');
+    loadCompletedItemsTable();
+    updateCustomerFilters();
+    showNotification('Quick-added to the floor', 'success');
+}
+
+function exportCompletedItemShare(index) {
+    const item = inventory[index];
+    if (!item) return;
+    const title = item.description || item.name || 'Embroidery item';
+    const price = (parseFloat(item.price) || 0).toFixed(2);
+    const shop = item.customer || 'our booth';
+    const text = `${title} — $${price} — find us at ${shop}`;
+    if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(() => showNotification('Post text copied', 'success'))
+            .catch(() => showNotification(text, 'info'));
+    } else {
+        showNotification(text, 'info');
+    }
+}
+
+async function openShopStatementImportModal() {
+    if (!await requireAuthentication('import a shop statement')) return;
+    const dateEl = document.getElementById('shopStatementSaleDate');
+    if (dateEl && !dateEl.value) dateEl.value = getLocalISODate();
+    const preview = document.getElementById('shopStatementPreview');
+    if (preview) {
+        preview.hidden = true;
+        preview.innerHTML = '';
+    }
+    const modal = document.getElementById('shopStatementImportModal');
+    if (modal) modal.style.display = 'block';
+}
+
+function normalizeStatementMatchText(value) {
+    return String(value || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function matchInventoryForStatementLine(line) {
+    const desc = normalizeStatementMatchText(line.description);
+    const linePrice = parseFloat(line.price);
+    const lineTotal = parseFloat(line.total);
+    const amounts = [linePrice, lineTotal].filter(n => Number.isFinite(n));
+    let best = null;
+    let bestScore = 0;
+    inventory.forEach((item, index) => {
+        if (item.status !== 'completed' || item.isGift) return;
+        const label = normalizeStatementMatchText(item.description || item.name);
+        if (!label || !desc) return;
+        let score = 0;
+        if (label === desc) score += 1;
+        else if (label.includes(desc) || desc.includes(label)) score += 0.65;
+        else {
+            const lt = label.split(' ').filter(t => t.length > 2);
+            const dt = desc.split(' ').filter(t => t.length > 2);
+            const overlap = dt.filter(t => lt.includes(t)).length;
+            if (overlap >= 2) score += 0.5;
+        }
+        const listPrice = parseFloat(item.price) || 0;
+        amounts.forEach(amt => {
+            if (Math.abs(listPrice - amt) <= 0.02) score += 0.35;
+            else if (Math.abs(listPrice * 0.5 - amt) <= 0.02) score += 0.3;
+        });
+        if (score > bestScore) {
+            bestScore = score;
+            best = { item, index, score };
+        }
+    });
+    return bestScore >= 0.55 ? best : null;
+}
+
+let lastParsedStatementLines = [];
+
+async function parseShopStatementPaste() {
+    const paste = document.getElementById('shopStatementPaste')?.value?.trim();
+    const dateSold = document.getElementById('shopStatementSaleDate')?.value || getLocalISODate();
+    if (!paste) {
+        showNotification('Paste statement text first', 'warning');
+        return;
+    }
+    const looksLikeHtml = /<[a-z][\s\S]*>/i.test(paste);
+    try {
+        const res = await fetch('/api/shop-statement/parse', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+                html: looksLikeHtml ? paste : '',
+                text: looksLikeHtml ? '' : paste,
+                subject: 'Monthly shop sales',
+                dateSold
+            })
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error || res.statusText);
+        }
+        const parsed = await res.json();
+        lastParsedStatementLines = (parsed.items || []).map((line, i) => {
+            const match = matchInventoryForStatementLine(line);
+            return { ...line, rowId: i, match };
+        });
+        renderShopStatementPreview(dateSold, parsed);
+    } catch (error) {
+        showNotification(error.message || 'Parse failed', 'error');
+    }
+}
+
+function renderShopStatementPreview(dateSold, parsed) {
+    const preview = document.getElementById('shopStatementPreview');
+    if (!preview) return;
+    if (!lastParsedStatementLines.length) {
+        preview.hidden = false;
+        preview.innerHTML = '<p>No line items found. Try pasting the table from the email.</p>';
+        return;
+    }
+    const rows = lastParsedStatementLines.map(line => {
+        const matchLabel = line.match
+            ? SecurityManager.escapeHtml(line.match.item.description || line.match.item.name || 'Match')
+            : '<span class="text-muted">No match</span>';
+        const checked = line.match ? 'checked' : '';
+        return `<tr>
+            <td><input type="checkbox" class="shop-statement-apply-row" data-row-id="${line.rowId}" ${checked}></td>
+            <td>${SecurityManager.escapeHtml(line.description || '')}</td>
+            <td>$${(parseFloat(line.price) || 0).toFixed(2)}</td>
+            <td>${matchLabel}</td>
+        </tr>`;
+    }).join('');
+    preview.hidden = false;
+    preview.innerHTML = `
+        <p><strong>${lastParsedStatementLines.length}</strong> lines · sale date ${SecurityManager.escapeHtml(dateSold)} · commission ${parsed.commissionPercent != null ? parsed.commissionPercent + '%' : 'default'}</p>
+        <table>
+            <thead><tr><th>Apply</th><th>Statement line</th><th>Amount</th><th>Match</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+        <div class="form-actions">
+            <button type="button" class="btn btn-success" onclick="applyShopStatementMatches()">
+                <i class="fas fa-check"></i> Apply selected as sold
+            </button>
+        </div>`;
+}
+
+async function applyShopStatementMatches() {
+    const dateSold = document.getElementById('shopStatementSaleDate')?.value || getLocalISODate();
+    const boxes = document.querySelectorAll('.shop-statement-apply-row:checked');
+    if (!boxes.length) {
+        showNotification('Select at least one line to apply', 'warning');
+        return;
+    }
+    let applied = 0;
+    for (const box of boxes) {
+        const rowId = parseInt(box.dataset.rowId, 10);
+        const line = lastParsedStatementLines[rowId];
+        if (!line?.match) continue;
+        const { index } = line.match;
+        const register = parseFloat(line.total ?? line.price);
+        const opts = Number.isFinite(register) ? { registerAmount: register } : {};
+        inventory[index].status = 'sold';
+        if (!inventory[index].dateCompleted) {
+            inventory[index].dateCompleted = inventory[index].dateAdded || new Date().toISOString();
+        }
+        createOrUpdateSaleFromProject(index, dateSold, opts);
+        applied += 1;
+    }
+    if (!applied) {
+        showNotification('No matched rows selected', 'warning');
+        return;
+    }
+    await saveData();
+    refreshSalesViews();
+    loadCompletedItemsTable();
+    closeModal('shopStatementImportModal');
+    showNotification(`Applied ${applied} sale(s) from statement`, 'success');
+}
+
 // ===== INVOICING TAB FUNCTIONS =====
 
 // Track selected items for invoicing
@@ -18278,10 +18942,14 @@ function clearCompletedFilters() {
     const searchElement = document.getElementById('completedSearchItems');
     const customerElement = document.getElementById('completedCustomerFilter');
     const dateElement = document.getElementById('completedDateFilter');
+    const floorElement = document.getElementById('completedFloorStatusFilter');
+    const tagsElement = document.getElementById('completedTagsFilter');
     
     if (searchElement) searchElement.value = '';
     if (customerElement) customerElement.value = '';
     if (dateElement) dateElement.value = '';
+    if (floorElement) floorElement.value = 'on_floor';
+    if (tagsElement) tagsElement.value = '';
     
     // Uncheck "Select All" checkbox
     const selectAllCheckbox = document.getElementById('selectAllCheckbox');
@@ -18321,7 +18989,7 @@ function populateCompletedCustomerFilter() {
     // Get unique customers from completed items
     const completedCustomers = [...new Set(
         inventory
-            .filter(item => item.status === 'completed' && item.customer)
+            .filter(item => isCompletedConsignmentItem(item) && item.customer)
             .map(item => item.customer)
     )].sort();
     
@@ -18380,8 +19048,15 @@ function completedItemMatchesDateFilter(itemDate, dateFilter) {
 
 // Completed tab: shared filter logic (desktop grid + mobile cards)
 function getFilteredCompletedProjects() {
+    const floorStatus = document.getElementById('completedFloorStatusFilter')?.value || 'on_floor';
+    const tagsFilter = document.getElementById('completedTagsFilter')?.value || '';
+
     const completedProjects = inventory.filter(item => {
-        if (item.status !== 'completed' || item.isGift) return false;
+        if (!isCompletedConsignmentItem(item)) return false;
+        if (floorStatus === 'on_floor' && item.status !== 'completed') return false;
+        if (floorStatus === 'sold' && item.status !== 'sold') return false;
+        if (tagsFilter === 'needs_tags' && (item.status !== 'completed' || item.tagsPrintedAt)) return false;
+        if (tagsFilter === 'tagged' && !item.tagsPrintedAt) return false;
         
         const searchElement = document.getElementById('completedSearchItems');
         const searchTerm = searchElement?.value?.toLowerCase().trim() || '';
@@ -18459,10 +19134,10 @@ function loadMobileCompletedCards(filteredRows) {
         const giftBadgeHtml = isGiftProject
             ? '<span class="completed-item-card-gift" title="Gift — not for sale">Gift</span>'
             : '';
-        const markSoldButtonHtml = isGiftProject ? '' : `
-                    <button class="btn btn-sm btn-success" onclick="markAsSold(${actualIndex})" title="Mark as Sold">
-                        <i class="fas fa-dollar-sign"></i> Mark as Sold
-                    </button>`;
+        const statusBadge = getCompletedItemStatusBadgeHtml(item);
+        const tagHint = getCompletedItemTagHintHtml(item);
+        const markSoldButtonHtml = getCompletedMarkSoldButtonHtml(item, actualIndex, isGiftProject);
+        const shareBtn = getCompletedShareButtonHtml(actualIndex);
         
         const card = document.createElement('div');
         card.className = 'mobile-card completed-item-card';
@@ -18471,7 +19146,7 @@ function loadMobileCompletedCards(filteredRows) {
         card.innerHTML = `
             <div class="mobile-card-content">
                 <div class="completed-item-card-header" style="background: linear-gradient(135deg, #2C5F7C 0%, #4A90A4 100%); color: white; padding: 0.75rem 1rem; border-radius: 8px 8px 0 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem;">
-                    <h3 class="completed-item-card-title" style="margin: 0; font-size: 1rem; flex: 1;">${SecurityManager.escapeHtml(item.description || item.name || 'Untitled')}${giftBadgeHtml}</h3>
+                    <h3 class="completed-item-card-title" style="margin: 0; font-size: 1rem; flex: 1;">${SecurityManager.escapeHtml(item.description || item.name || 'Untitled')}${giftBadgeHtml}${statusBadge}</h3>
                     <input type="checkbox" class="completed-item-card-checkbox" data-item-id="${itemId}" data-actual-index="${actualIndex}" onchange="updateInvoiceSelection()" style="width: 20px; height: 20px; flex-shrink: 0;">
                 </div>
                 <div class="completed-item-card-body" style="padding: 1rem;">
@@ -18479,6 +19154,7 @@ function loadMobileCompletedCards(filteredRows) {
                         <span class="completed-item-card-customer">${SecurityManager.escapeHtml(item.customer || 'No Customer')}</span>
                         <span class="completed-item-card-date">${invoicedDate}</span>
                     </div>
+                    ${tagHint}
                     <div class="completed-item-card-details" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 1rem;">
                         <div class="completed-item-card-detail">
                             <span class="completed-item-card-detail-label">Qty</span>
@@ -18499,7 +19175,7 @@ function loadMobileCompletedCards(filteredRows) {
                         </button>
                         <button class="btn btn-outline btn-sm" onclick="copyItem(${actualIndex})" title="Copy">
                             <i class="fas fa-copy"></i> Copy
-                        </button>${markSoldButtonHtml}
+                        </button>${shareBtn}${markSoldButtonHtml}
                     </div>
                 </div>
             </div>`;
@@ -18511,6 +19187,8 @@ function loadMobileCompletedCards(filteredRows) {
 // Load completed projects into the invoicing tab
 function loadCompletedItemsTable() {
     const filtered = getFilteredCompletedProjects();
+    updateCompletedFloorSummary();
+    updateConsignmentAgingStatCard();
     
     if (isMobile()) {
         const desktop = document.getElementById('completedItemsCards');
@@ -18549,14 +19227,14 @@ function loadCompletedItemsTable() {
             const giftBadgeHtml = isGiftProject
                 ? '<span class="completed-item-card-gift" title="Gift — not for sale">Gift</span>'
                 : '';
-            const markSoldButtonHtml = isGiftProject ? '' : `
-                    <button class="btn btn-sm btn-success" onclick="markAsSold(${actualIndex})" title="Mark as Sold">
-                        <i class="fas fa-dollar-sign"></i> Mark as Sold
-                    </button>`;
+            const statusBadge = getCompletedItemStatusBadgeHtml(item);
+            const tagHint = getCompletedItemTagHintHtml(item);
+            const markSoldButtonHtml = getCompletedMarkSoldButtonHtml(item, actualIndex, isGiftProject);
+            const shareBtn = getCompletedShareButtonHtml(actualIndex);
             
             card.innerHTML = `
             <div class="completed-item-card-header">
-                <h3 class="completed-item-card-title">${SecurityManager.escapeHtml(item.description || item.name || 'Untitled')}${giftBadgeHtml}</h3>
+                <h3 class="completed-item-card-title">${SecurityManager.escapeHtml(item.description || item.name || 'Untitled')}${giftBadgeHtml}${statusBadge}</h3>
                 <input type="checkbox" class="completed-item-card-checkbox" data-item-id="${itemId}" data-actual-index="${actualIndex}" onchange="updateInvoiceSelection()">
             </div>
             <div class="completed-item-card-body">
@@ -18564,6 +19242,7 @@ function loadCompletedItemsTable() {
                     <span class="completed-item-card-customer">${SecurityManager.escapeHtml(item.customer || 'No Customer')}</span>
                     <span class="completed-item-card-date">${invoicedDate}</span>
                 </div>
+                ${tagHint}
                 <div class="completed-item-card-details">
                     <div class="completed-item-card-detail">
                         <span class="completed-item-card-detail-label">Qty</span>
@@ -18584,7 +19263,7 @@ function loadCompletedItemsTable() {
                     </button>
                     <button class="btn btn-sm btn-outline" onclick="copyItem(${actualIndex})" title="Copy">
                         <i class="fas fa-copy"></i> Copy
-                    </button>${markSoldButtonHtml}
+                    </button>${shareBtn}${markSoldButtonHtml}
                 </div>
             </div>
         `;
@@ -18664,6 +19343,7 @@ async function editCompletedItem(index) {
     toggleEditCompletedItemSaleFields();
     calculateCompletedItemTotal();
     updateEditCompletedItemPricing();
+    updateCompletedPriceCalculator('edit');
     
     // Show the modal
     const modal = document.getElementById('editCompletedItemModal');
@@ -18732,6 +19412,7 @@ async function addCompletedItem() {
     }
     
     enablePriceField('addCompletedItemPrice');
+    updateCompletedPriceCalculator('add');
     
     // Show the modal
     const modal = document.getElementById('addCompletedItemModal');
