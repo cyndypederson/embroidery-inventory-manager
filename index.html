@@ -6,15 +6,6 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate, max-age=0, private, no-transform">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
-    <!-- Nuclear mobile cache fix - force reload -->
-    <script>
-        if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)) {
-            if (window.location.search.indexOf('reloaded=true') === -1) {
-                console.log('💥 MOBILE NUCLEAR: Forcing immediate reload');
-                window.location.href = window.location.href + (window.location.search ? '&' : '?') + 'reloaded=true&t=' + Date.now();
-            }
-        }
-    </script>
     <meta name="version" content="1.0.132">
     <title>CyndyP StitchCraft Inventory - v1.0.132</title>
     
@@ -31,8 +22,7 @@
     <meta name="theme-color" content="#2C5F7C">
     
     <!-- PWA Manifest -->
-    <!-- Manifest temporarily disabled to fix Vercel deployment -->
-    <!-- <link rel="manifest" href="manifest.json"> -->
+    <link rel="manifest" href="/manifest.json">
     
     <!-- Apple Touch Icons -->
     <link rel="apple-touch-icon" href="/logos/my-logo.png">
@@ -43,7 +33,7 @@
     <!-- Favicon -->
     <link rel="icon" type="image/png" href="/logos/my-logo.png">
     
-    <link rel="stylesheet" href="styles.css?v=1.0.144&t=202611262239&cb=tag-white-bg-price" id="css-cache-bust">
+    <link rel="stylesheet" href="styles.css?v=1.0.146&t=202611291045&cb=mobile-bottom-nav" id="css-cache-bust">
     <script>
         // Force cache clear and reload CSS
         (function() {
@@ -310,6 +300,9 @@
                     <a id="embroiderySiteLink" href="#" class="site-link" style="display: none;" target="_blank" rel="noopener">
                         <i class="fas fa-external-link-alt"></i> Embroidery inventory
                     </a>
+                    <a href="/m/" class="site-link" title="Phone app">
+                        <i class="fas fa-mobile-alt"></i> Mobile app
+                    </a>
                 </div>
                 <div class="header-right">
                     <button type="button" class="btn btn-sm btn-secondary header-login-btn" id="loginPromptBtn" style="display: none;">
@@ -339,7 +332,7 @@
                     </div>
                 </div>
             </div>
-            <nav>
+            <nav class="app-top-nav" aria-label="All sections">
                 <button class="nav-btn active" data-tab="projects">
                     <i class="fas fa-project-diagram"></i> Projects
                 </button>
@@ -367,6 +360,11 @@
             </nav>
         </header>
 
+        <div id="syncConflictBanner" class="sync-conflict-banner" role="alert" hidden>
+            <span>Cloud was updated elsewhere.</span>
+            <button type="button" class="btn btn-sm btn-primary" id="syncConflictReloadBtn">Reload from cloud</button>
+            <button type="button" class="btn btn-sm btn-outline" id="syncConflictDismissBtn">Dismiss</button>
+        </div>
         <main>
             <!-- Projects Tab -->
             <div id="projects" class="tab-content active">
@@ -746,6 +744,7 @@
                             <select id="completedFloorStatusFilter" onchange="filterCompletedItems()" aria-label="Filter by on-floor or sold" style="padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px;">
                                 <option value="on_floor" selected>On the floor</option>
                                 <option value="sold">Sold</option>
+                                <option value="discontinued">Discontinued</option>
                                 <option value="all">All (floor + sold)</option>
                             </select>
                         </div>
@@ -2011,6 +2010,7 @@
                         <option value="completed">Completed (for sale)</option>
                         <option value="gift">Gift</option>
                         <option value="sold">Sold</option>
+                        <option value="discontinued">Discontinued (pulled from shop)</option>
                     </select>
                 </div>
 
@@ -2835,20 +2835,55 @@
                 }
             }, 1000);
             
-            // Force reload page if cache issues persist (mobile nuclear option)
-            if (window.location.search.indexOf('force=reload') === -1) {
-                setTimeout(() => {
-                    // Check if we're on mobile and force reload
-                    if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)) {
-                        console.log('📱 Mobile detected - forcing reload to clear cache');
-                        window.location.href = window.location.href + '?force=reload&t=' + Date.now();
-                    }
-                }, 2000);
-            }
-            
-            console.log('💥 NUCLEAR CACHE BUST COMPLETE:', timestamp, random, 'Version: 1.0.132 - IMMEDIATE MOBILE RELOAD');
+            console.log('Cache bust markers:', timestamp, random, 'Version: 1.0.132');
         })();
     </script>
-    <script src="script.js?v=1.0.145&t=202611262248&cb=for-bundle-dollar" id="js-cache-bust"></script>
+    <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Main navigation">
+        <button type="button" class="mobile-tab-btn active" data-tab="projects" title="Projects">
+            <i class="fas fa-project-diagram" aria-hidden="true"></i>
+            <span>Projects</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="completed" title="Completed / shop floor">
+            <i class="fas fa-store" aria-hidden="true"></i>
+            <span>Floor</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="wip" title="Work in progress">
+            <i class="fas fa-tools" aria-hidden="true"></i>
+            <span>WIP</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="sales" title="Sales">
+            <i class="fas fa-chart-line" aria-hidden="true"></i>
+            <span>Sales</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="more" id="mobileNavMore" title="More sections" aria-haspopup="dialog" aria-controls="mobileMoreSheet">
+            <i class="fas fa-ellipsis-h" aria-hidden="true"></i>
+            <span>More</span>
+        </button>
+    </nav>
+    <div id="mobileMoreBackdrop" class="mobile-more-backdrop" hidden></div>
+    <div id="mobileMoreSheet" class="mobile-more-sheet" role="dialog" aria-label="More sections" aria-modal="true" hidden>
+        <div class="mobile-more-sheet-header">
+            <h3>Sections</h3>
+            <button type="button" class="mobile-more-close btn btn-sm btn-secondary" id="mobileMoreClose" aria-label="Close">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <div class="mobile-more-sheet-list">
+            <button type="button" class="mobile-more-item" data-tab="inventory">
+                <i class="fas fa-boxes" aria-hidden="true"></i> Inventory
+            </button>
+            <button type="button" class="mobile-more-item" data-tab="customers">
+                <i class="fas fa-users" aria-hidden="true"></i> Customers
+            </button>
+            <button type="button" class="mobile-more-item" data-tab="reports">
+                <i class="fas fa-file-alt" aria-hidden="true"></i> Reports
+            </button>
+            <button type="button" class="mobile-more-item" data-tab="data">
+                <i class="fas fa-database" aria-hidden="true"></i> Data
+            </button>
+        </div>
+    </div>
+    <script src="sync-client.js?v=1.0.146"></script>
+    <script src="script.js?v=1.0.146&t=202611291045&cb=mobile-bottom-nav" id="js-cache-bust"></script>
 </body>
 </html>

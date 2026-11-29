@@ -1,0 +1,18 @@
+{
+  "name": "StitchCraft Mobile",
+  "short_name": "StitchCraft",
+  "description": "Mobile inventory for CyndyP StitchCraft",
+  "start_url": "/m/",
+  "scope": "/m/",
+  "display": "standalone",
+  "background_color": "#2C5F7C",
+  "theme_color": "#2C5F7C",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/logos/my-logo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

@@ -30,6 +30,8 @@ let mongoClient;
 
 const ALL_TABS = ['projects', 'inventory', 'customers', 'wip', 'completed', 'sales', 'reports', 'data'];
 const SNAPSHOT_COLLECTIONS = ['inventory', 'customers', 'sales', 'invoices'];
+const { getSyncMeta, bumpSyncRevision, syncMetaResponse } = require('./lib/sync/meta');
+const { applyPatch } = require('./lib/sync/patch');
 
 function resolveSessionSecret() {
     if (process.env.SESSION_SECRET) {
@@ -322,6 +324,10 @@ app.get('/script.js', (req, res) => {
     res.setHeader('Last-Modified', new Date().toUTCString());
     res.setHeader('ETag', `"${Date.now()}-${Math.random()}"`);
     res.sendFile(path.join(__dirname, 'script.js'));
+});
+
+app.get(['/m', '/m/'], (req, res) => {
+    res.sendFile(path.join(__dirname, 'm', 'index.html'));
 });
 
 // Specific routes first (before general static)
@@ -667,10 +673,17 @@ app.get('/api/snapshot', requireSessionAuth, async (req, res) => {
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
+        const metaDoc = await getSyncMeta(database);
         const [inventory, customers, sales, invoices] = await Promise.all(
             SNAPSHOT_COLLECTIONS.map((name) => database.collection(name).find({}).toArray())
         );
-        res.json({ inventory, customers, sales, invoices });
+        res.json({
+            meta: syncMetaResponse(metaDoc),
+            inventory,
+            customers,
+            sales,
+            invoices
+        });
     } catch (error) {
         console.error('Error fetching snapshot:', error);
         res.status(500).json({ error: 'Failed to fetch snapshot' });
@@ -685,10 +698,49 @@ app.post('/api/snapshot', requireSessionAuth, async (req, res) => {
         }
         const payload = req.body || {};
         await saveSnapshotCollections(database, payload);
-        res.json({ success: true });
+        const meta = await bumpSyncRevision(database);
+        res.json({ success: true, meta });
     } catch (error) {
         console.error('Error saving snapshot:', error);
         res.status(500).json({ error: 'Failed to save snapshot' });
+    }
+});
+
+app.get('/api/sync-status', requireSessionAuth, async (req, res) => {
+    try {
+        const database = await connectToDatabase();
+        if (!database) {
+            return res.status(500).json({ error: 'Database not connected' });
+        }
+        const doc = await getSyncMeta(database);
+        res.json(syncMetaResponse(doc));
+    } catch (error) {
+        console.error('Error reading sync status:', error);
+        res.status(500).json({ error: 'Failed to read sync status' });
+    }
+});
+
+app.post('/api/sync/patch', requireSessionAuth, async (req, res) => {
+    try {
+        const database = await connectToDatabase();
+        if (!database) {
+            return res.status(500).json({ error: 'Database not connected' });
+        }
+        const { baseRevision, changes } = req.body || {};
+        const meta = await applyPatch(database, baseRevision, changes, { mongoClient });
+        res.json({ success: true, meta });
+    } catch (error) {
+        if (error.status === 409) {
+            return res.status(409).json({
+                error: 'Revision conflict',
+                meta: error.meta || null
+            });
+        }
+        if (error.status === 400 || (error.message && /required|Invalid/i.test(error.message))) {
+            return res.status(400).json({ error: error.message });
+        }
+        console.error('Error applying sync patch:', error);
+        res.status(500).json({ error: 'Failed to apply sync patch' });
     }
 });
 

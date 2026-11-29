@@ -154,27 +154,42 @@ class SmokeTester {
             {
                 name: 'Mobile View Works',
                 test: async () => {
-                    await this.page.setViewport({ width: 375, height: 667 });
-                    await new Promise(resolve => setTimeout(resolve, 500));
-                    await this.page.evaluate(() => {
-                        if (typeof switchTab === 'function') {
-                            switchTab('projects');
-                        }
-                    });
-                    await this.page.waitForSelector('.mobile-cards-grid', { timeout: 10000 });
-                    const containerInfo = await this.page.evaluate(() => {
-                        const container = document.querySelector('.mobile-cards-grid');
-                        if (!container) return { visible: false, childCount: 0 };
-                        const style = window.getComputedStyle(container);
-                        return { 
-                            visible: style.display !== 'none' && style.visibility !== 'hidden',
-                            childCount: container.querySelectorAll('.mobile-card').length
-                        };
-                    });
-                    
+                    const checkMobileLayout = async (width, label) => {
+                        await this.page.setViewport({ width, height: 700 });
+                        await new Promise(resolve => setTimeout(resolve, 400));
+                        await this.page.evaluate(() => {
+                            if (typeof switchTab === 'function') {
+                                switchTab('projects');
+                            }
+                        });
+                        await this.page.waitForSelector('#mobileInventoryCards', { timeout: 10000 });
+                        return this.page.evaluate((lbl) => {
+                            const layoutMobile = typeof isMobileLayout === 'function' ? isMobileLayout() : window.innerWidth <= 768;
+                            const container = document.getElementById('mobileInventoryCards');
+                            if (!container) return { ok: false, label: lbl, reason: 'no-container' };
+                            const style = window.getComputedStyle(container);
+                            const visible = style.display !== 'none' && style.visibility !== 'hidden';
+                            return {
+                                ok: layoutMobile && visible,
+                                label: lbl,
+                                layoutMobile,
+                                childCount: container.querySelectorAll('.mobile-card').length
+                            };
+                        }, label);
+                    };
+                    const narrow = await checkMobileLayout(375, '375');
+                    const widePhone = await checkMobileLayout(768, '768');
                     await this.page.setViewport({ width: 1200, height: 800 });
-                    
-                    return containerInfo.visible;
+                    return narrow.ok && widePhone.ok;
+                }
+            },
+            {
+                name: 'Mobile app /m loads',
+                test: async () => {
+                    await this.page.goto(`${this.baseUrl}/m/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+                    await this.page.waitForSelector('#mLoginGate', { timeout: 10000 });
+                    const hasSync = await this.page.evaluate(() => typeof window.StitchSync !== 'undefined');
+                    return hasSync;
                 }
             }
         ];

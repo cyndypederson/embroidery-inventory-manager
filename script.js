@@ -60,6 +60,10 @@ function applyTenantConfig() {
         const tab = btn.getAttribute('data-tab');
         btn.style.display = enabled.has(tab) ? '' : 'none';
     });
+    document.querySelectorAll('.mobile-tab-btn[data-tab]:not([data-tab="more"]), .mobile-more-item[data-tab]').forEach(btn => {
+        const tab = btn.getAttribute('data-tab');
+        btn.style.display = enabled.has(tab) ? '' : 'none';
+    });
 
     if (tenantConfig.hideTags) {
         document.querySelectorAll('[data-tags-field]').forEach(el => {
@@ -7451,7 +7455,7 @@ async function handleEditCompletedItem(e) {
         location: getElementValue('editCompletedItemLocation'),
         notes: getElementValue('editCompletedItemNotes'),
         invoicedDate: getElementValue('editCompletedItemInvoicedDate'),
-        status: isGift ? 'gift' : (isSold ? 'sold' : 'completed'),
+        status: isGift ? 'gift' : (statusValue === 'discontinued' ? 'discontinued' : (isSold ? 'sold' : 'completed')),
         isGift,
         v2vDiscountOnSale: v2vOn,
         photo: inventory[index].photo,
@@ -7476,7 +7480,8 @@ async function handleEditCompletedItem(e) {
     
     console.log('Completed item updated:', inventory[index]);
     
-    await saveData();
+    const syncChanges = syncChangesForInventoryIndex(index, isSold);
+    await saveData(syncChanges.length ? { syncChanges } : {});
     loadCompletedItemsTable(); // Refresh completed items
     loadInventoryTable(); // Refresh projects table
     updateCustomerFilters();
@@ -7704,7 +7709,47 @@ let lastAPILoad = 0;
 const API_CACHE_DURATION = 10000; // 10 seconds cache
 let isLoadingAPI = false;
 
-async function loadDataFromAPI() {
+function syncChangesForInventoryIndex(index, includeSale) {
+    const item = inventory[index];
+    if (!item) return [];
+    const changes = [{ collection: 'inventory', op: 'upsert', doc: { ...item } }];
+    if (includeSale) {
+        const saleId = item.saleId;
+        const sale = saleId ? sales.find(s => s.id === saleId) : null;
+        if (sale) changes.push({ collection: 'sales', op: 'upsert', doc: { ...sale } });
+    }
+    return changes;
+}
+
+function showSyncConflictBanner() {
+    const el = document.getElementById('syncConflictBanner');
+    if (el) el.hidden = false;
+}
+
+function hideSyncConflictBanner() {
+    const el = document.getElementById('syncConflictBanner');
+    if (el) el.hidden = true;
+}
+
+function initStitchSyncPolling() {
+    if (!window.StitchSync || window.__stitchSyncPollStarted) return;
+    window.__stitchSyncPollStarted = true;
+    window.StitchSync.configure({
+        onConflict: () => showSyncConflictBanner(),
+        onReload: async () => {
+            await loadDataFromAPI({ force: true });
+            hideSyncConflictBanner();
+        }
+    });
+    document.getElementById('syncConflictReloadBtn')?.addEventListener('click', async () => {
+        hideSyncConflictBanner();
+        await loadDataFromAPI({ force: true });
+    });
+    document.getElementById('syncConflictDismissBtn')?.addEventListener('click', () => hideSyncConflictBanner());
+    window.StitchSync.startPolling();
+}
+
+async function loadDataFromAPI(options = {}) {
     console.log('📡 loadDataFromAPI called - isLoadingAPI:', isLoadingAPI, 'lastAPILoad:', lastAPILoad, 'inventory.length:', inventory.length);
 
     const auth = await checkAuthStatus();
@@ -7721,7 +7766,7 @@ async function loadDataFromAPI() {
     
     // Check cache
     const now = Date.now();
-    if (now - lastAPILoad < API_CACHE_DURATION && inventory.length > 0) {
+    if (!options.force && now - lastAPILoad < API_CACHE_DURATION && inventory.length > 0) {
         console.log('📡 Using cached API data...');
         return;
     }
@@ -7743,6 +7788,9 @@ async function loadDataFromAPI() {
         }
 
         const snapshot = await snapshotRes.json();
+        if (snapshot.meta && window.StitchSync) {
+            window.StitchSync.setRevision(snapshot.meta);
+        }
         inventory = snapshot.inventory || [];
         customers = snapshot.customers || [];
         sales = snapshot.sales || [];
@@ -7771,6 +7819,7 @@ async function loadDataFromAPI() {
         loadData();
         updateConnectionStatus('connected');
         refreshReportsTabAfterDataLoad();
+        initStitchSyncPolling();
     } catch (error) {
         console.error('❌ API data loading failed:', error.message);
         hideLoadingSpinner('load');
@@ -7896,6 +7945,7 @@ async function switchTab(tabName) {
     // Add active class to clicked button
     const tabBtn = document.querySelector(`[data-tab="${tabName}"]`);
     if (tabBtn) tabBtn.classList.add('active');
+    syncMobileNavActive(tabName);
     
     // Hide bulk actions by default and move back to body
     const bulkContainer = document.getElementById('bulkActionsContainer');
@@ -8059,35 +8109,6 @@ function loadData() {
     updateLocationFilters();
     updateCustomerFilters();
     updateReportFilters();
-    
-    // Load mobile cards for the currently active tab on initial page load
-    if (isMobile()) {
-        const activeTab = document.querySelector('.nav-btn.active')?.getAttribute('data-tab') || 'projects';
-        console.log('📱 Loading mobile cards for active tab on initial load:', activeTab);
-        
-        // Load mobile cards for the active tab by calling the appropriate function
-        switch(activeTab) {
-            case 'projects':
-                loadMobileInventoryCards();
-                break;
-            case 'inventory':
-                loadMobileInventoryItemsCards();
-                break;
-            case 'customers':
-                loadMobileCustomerCards();
-                break;
-            case 'wip':
-                loadMobileWIPCards();
-                break;
-            case 'sales':
-                loadMobileSalesCards();
-                break;
-            default:
-                // Fallback to projects tab
-                loadMobileInventoryCards();
-                break;
-        }
-    }
 }
 
 function cleanCopyText() {
@@ -8305,6 +8326,10 @@ async function saveDataToAPI() {
         throw new Error(message);
     }
 
+    const result = await response.json().catch(() => ({}));
+    if (result.meta && window.StitchSync) {
+        window.StitchSync.setRevision(result.meta);
+    }
     console.log('✅ Data saved to API successfully (snapshot)');
 }
 
@@ -8385,7 +8410,7 @@ function cleanupLocalStorage() {
     }
 }
 
-async function saveData() {
+async function saveData(options = {}) {
     // Prevent multiple simultaneous saves
     if (window.isSaving) {
         console.log('💾 Save already in progress, skipping');
@@ -8420,6 +8445,30 @@ async function saveData() {
             window.isSaving = false;
             window.isModifying = false;
             return;
+        }
+
+        if (options.syncChanges?.length && window.StitchSync) {
+            try {
+                await window.StitchSync.savePatch(options.syncChanges);
+                try { await saveDataToLocalStorage(); } catch (_) { /* non-fatal */ }
+                markCloudSaveSuccess();
+                hideLoadingSpinner('save');
+                showNotification('Changes synced', 'success');
+                window.isSaving = false;
+                window.isModifying = false;
+                setTimeout(() => {
+                    window.isModifying = false;
+                }, 500);
+                return;
+            } catch (patchErr) {
+                if (patchErr.status === 409) {
+                    hideLoadingSpinner('save');
+                    window.isSaving = false;
+                    window.isModifying = false;
+                    return;
+                }
+                console.warn('Patch save failed, falling back to full snapshot:', patchErr);
+            }
         }
 
         await saveDataToAPI();
@@ -8698,15 +8747,35 @@ function synchronizeViews() {
 }
 
 function setupViewSynchronization() {
-    // Handle window resize to switch between desktop/mobile views
-    let resizeTimeout;
-    window.addEventListener('resize', function() {
-        clearTimeout(resizeTimeout);
-        resizeTimeout = setTimeout(() => {
-            // Refresh the current view when switching between desktop/mobile
-            synchronizeViews();
-        }, 250); // Debounce resize events
-    });
+  let lastMobileLayout = isMobileLayout();
+
+  const onLayoutChange = () => {
+    lastMobileLayout = isMobileLayout();
+    document.documentElement.classList.toggle('layout-mobile', lastMobileLayout);
+    document.documentElement.classList.toggle('layout-desktop', !lastMobileLayout);
+    synchronizeViews();
+  };
+
+  const mql = getMobileLayoutMediaQuery();
+  if (mql && typeof mql.addEventListener === 'function') {
+    mql.addEventListener('change', onLayoutChange);
+  } else if (mql && typeof mql.addListener === 'function') {
+    mql.addListener(onLayoutChange);
+  }
+  document.documentElement.classList.toggle('layout-mobile', lastMobileLayout);
+  document.documentElement.classList.toggle('layout-desktop', !lastMobileLayout);
+
+  let resizeTimeout;
+  window.addEventListener('resize', function() {
+    clearTimeout(resizeTimeout);
+    resizeTimeout = setTimeout(() => {
+      if (isMobileLayout() !== lastMobileLayout) {
+        onLayoutChange();
+      } else {
+        synchronizeViews();
+      }
+    }, 250);
+  });
     
     // Set up periodic data refresh to catch changes from other tabs/windows
     setInterval(() => {
@@ -14492,8 +14561,9 @@ async function completeMarkAsSold(index, dateSold, saleOptions = {}) {
     if (vendorDiscountPercent > 0) {
         item.lastSaleVendorDiscountPercent = vendorDiscountPercent;
     }
-    createOrUpdateSaleFromProject(index, dateSold, { vendorDiscountPercent });
-    await saveData();
+    createOrUpdateSaleFromProject(index, dateSold, saleOptions);
+    const syncChanges = syncChangesForInventoryIndex(index, true);
+    await saveData(syncChanges.length ? { syncChanges } : {});
     loadInventoryTable();
     if (typeof loadProjectsCards === 'function') {
         loadProjectsCards();
@@ -17738,17 +17808,85 @@ function registerServiceWorker() {
     }
 }
 
-function setupMobileFeatures() {
-    // Prevent zoom on double tap
-    let lastTouchEnd = 0;
-    document.addEventListener('touchend', function (event) {
-        const now = (new Date()).getTime();
-        if (now - lastTouchEnd <= 300) {
-            event.preventDefault();
+const MOBILE_MORE_TABS = new Set(['inventory', 'customers', 'reports', 'data']);
+
+function closeMobileMoreSheet() {
+    const sheet = document.getElementById('mobileMoreSheet');
+    const backdrop = document.getElementById('mobileMoreBackdrop');
+    if (sheet) {
+        sheet.hidden = true;
+        sheet.classList.remove('open');
+    }
+    if (backdrop) backdrop.hidden = true;
+}
+
+function openMobileMoreSheet() {
+    const sheet = document.getElementById('mobileMoreSheet');
+    const backdrop = document.getElementById('mobileMoreBackdrop');
+    if (!sheet || !backdrop) return;
+    sheet.hidden = false;
+    backdrop.hidden = false;
+    requestAnimationFrame(() => sheet.classList.add('open'));
+}
+
+function syncMobileNavActive(tabName) {
+    document.querySelectorAll('.mobile-tab-btn').forEach(btn => {
+        const tab = btn.getAttribute('data-tab');
+        if (tab === 'more') {
+            btn.classList.toggle('active', MOBILE_MORE_TABS.has(tabName));
+            btn.setAttribute('aria-expanded', MOBILE_MORE_TABS.has(tabName) ? 'true' : 'false');
+        } else {
+            btn.classList.toggle('active', tab === tabName);
         }
-        lastTouchEnd = now;
-    }, false);
-    
+    });
+    document.querySelectorAll('.mobile-more-item').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-tab') === tabName);
+    });
+}
+
+function setupMobileBottomNav() {
+    document.querySelectorAll('.mobile-tab-btn[data-tab]').forEach(btn => {
+        const tab = btn.getAttribute('data-tab');
+        if (tab === 'more') return;
+        btn.addEventListener('click', () => {
+            closeMobileMoreSheet();
+            switchTab(tab);
+        });
+    });
+    const moreBtn = document.getElementById('mobileNavMore');
+    if (moreBtn) {
+        moreBtn.addEventListener('click', () => {
+            const sheet = document.getElementById('mobileMoreSheet');
+            if (sheet && !sheet.hidden) {
+                closeMobileMoreSheet();
+            } else {
+                openMobileMoreSheet();
+            }
+        });
+    }
+    document.getElementById('mobileMoreClose')?.addEventListener('click', closeMobileMoreSheet);
+    document.getElementById('mobileMoreBackdrop')?.addEventListener('click', closeMobileMoreSheet);
+    document.querySelectorAll('.mobile-more-item[data-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const tab = btn.getAttribute('data-tab');
+            if (tab) switchTab(tab);
+            closeMobileMoreSheet();
+        });
+    });
+    const active = document.querySelector('.nav-btn.active')?.getAttribute('data-tab');
+    if (active) syncMobileNavActive(active);
+}
+
+function setupMobileFeatures() {
+    setupMobileBottomNav();
+    const setMobileVh = () => {
+        const vh = window.innerHeight * 0.01;
+        document.documentElement.style.setProperty('--vh', `${vh}px`);
+    };
+    setMobileVh();
+    window.addEventListener('resize', setMobileVh);
+    window.addEventListener('orientationchange', setMobileVh);
+
     // Improve mobile scrolling behavior
     document.addEventListener('touchstart', function(e) {
         // Allow scrolling to continue naturally
@@ -17865,28 +18003,29 @@ function dismissInstallBanner() {
     }
 }
 
-// Mobile detection utility - centralized for consistency
-function isMobile() {
-    // Very strict mobile detection - only for actual mobile devices
-    const width = window.innerWidth;
-    const userAgent = navigator.userAgent.toLowerCase();
-    
-    // Only detect as mobile for actual mobile user agents, not touch laptops
-    const isActualMobile = /android|webos|iphone|ipad|ipod|blackberry|iemobile|opera mini/i.test(userAgent);
-    
-    // Additional check: mobile devices typically have very specific screen sizes
-    const isMobileScreenSize = width <= 480; // Only very narrow screens
-    
-    const isMobileDevice = isActualMobile && isMobileScreenSize;
-    
-    console.log(`📏 isMobile() check: width=${width}, actualMobile=${isActualMobile}, mobileScreen=${isMobileScreenSize}, result=${isMobileDevice}`);
-    return isMobileDevice;
+/** Must match styles.css breakpoint where desktop tables hide and mobile cards show. */
+const MOBILE_LAYOUT_MEDIA = '(max-width: 768px)';
+let mobileLayoutMql = null;
+
+function getMobileLayoutMediaQuery() {
+    if (!mobileLayoutMql && typeof window !== 'undefined' && window.matchMedia) {
+        mobileLayoutMql = window.matchMedia(MOBILE_LAYOUT_MEDIA);
+    }
+    return mobileLayoutMql;
 }
 
-// Enhanced mobile detection with device type
+function isMobileLayout() {
+    const mql = getMobileLayoutMediaQuery();
+    if (mql) return mql.matches;
+    return typeof window !== 'undefined' && window.innerWidth <= 768;
+}
+
+function isMobile() {
+    return isMobileLayout();
+}
+
 function getDeviceType() {
     const width = window.innerWidth;
-    if (width <= 480) return 'mobile-small';
     if (width <= 768) return 'mobile';
     if (width <= 1024) return 'tablet';
     return 'desktop';
@@ -18381,7 +18520,11 @@ document.addEventListener('DOMContentLoaded', async function() {
 
 function isCompletedConsignmentItem(item) {
     if (!item || item.isGift || item.status === 'gift') return false;
-    return item.status === 'completed' || item.status === 'sold';
+    return item.status === 'completed' || item.status === 'sold' || item.status === 'discontinued';
+}
+
+function isFirstAvenueCustomer(customerRaw) {
+    return String(customerRaw || '').toLowerCase().includes('first avenue');
 }
 
 function getInventoryFloorStartDate(item) {
@@ -18550,6 +18693,9 @@ function getCompletedItemStatusBadgeHtml(item) {
     if (item.status === 'sold') {
         return '<span class="completed-item-sold-badge">Sold</span>';
     }
+    if (item.status === 'discontinued') {
+        return '<span class="completed-item-discontinued-badge">Discontinued</span>';
+    }
     return '<span class="completed-item-floor-badge">On floor</span>';
 }
 
@@ -18561,7 +18707,7 @@ function getCompletedItemTagHintHtml(item) {
 }
 
 function getCompletedMarkSoldButtonHtml(item, actualIndex, isGiftProject) {
-    if (isGiftProject || item.status === 'sold') return '';
+    if (isGiftProject || item.status === 'sold' || item.status === 'discontinued') return '';
     return `
                     <button class="btn btn-sm btn-success" onclick="markAsSold(${actualIndex})" title="Mark as Sold">
                         <i class="fas fa-dollar-sign"></i> Mark as Sold
@@ -19055,6 +19201,7 @@ function getFilteredCompletedProjects() {
         if (!isCompletedConsignmentItem(item)) return false;
         if (floorStatus === 'on_floor' && item.status !== 'completed') return false;
         if (floorStatus === 'sold' && item.status !== 'sold') return false;
+        if (floorStatus === 'discontinued' && item.status !== 'discontinued') return false;
         if (tagsFilter === 'needs_tags' && (item.status !== 'completed' || item.tagsPrintedAt)) return false;
         if (tagsFilter === 'tagged' && !item.tagsPrintedAt) return false;
         
@@ -19324,6 +19471,8 @@ async function editCompletedItem(index) {
             statusEl.value = 'gift';
         } else if (item.status === 'sold') {
             statusEl.value = 'sold';
+        } else if (item.status === 'discontinued') {
+            statusEl.value = 'discontinued';
         } else {
             statusEl.value = 'completed';
         }

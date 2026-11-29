@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#2C5F7C">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="StitchCraft">
+    <link rel="manifest" href="manifest.json">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <link rel="stylesheet" href="app.css">
+    <title>StitchCraft Mobile</title>
+</head>
+<body>
+    <header class="m-header">
+        <h1>StitchCraft</h1>
+        <div class="m-header-actions">
+            <button type="button" class="m-icon-btn" id="mLogoutBtn" title="Log out" hidden>
+                <i class="fas fa-sign-out-alt"></i>
+            </button>
+        </div>
+    </header>
+
+    <div id="mLoginGate" class="m-login">
+        <h2>Sign in</h2>
+        <p class="m-muted">Same login as the desktop app.</p>
+        <label>Username <input id="mLoginUser" type="text" autocomplete="username" value="admin"></label>
+        <label>Password <input id="mLoginPass" type="password" autocomplete="current-password"></label>
+        <button type="button" class="m-btn m-btn-primary" id="mLoginBtn">Log in</button>
+        <p id="mLoginError" class="m-error" hidden></p>
+    </div>
+
+    <div id="mSyncBanner" class="m-sync-banner" hidden>
+        <span>Updated on another device.</span>
+        <button type="button" class="m-link-btn" id="mSyncReload">Reload</button>
+    </div>
+
+    <main id="mApp" class="m-main" hidden>
+        <div class="m-toolbar">
+            <input type="search" id="mSearch" placeholder="Search…" class="m-search">
+            <select id="mFloorFilter" class="m-select" aria-label="Floor filter">
+                <option value="on_floor">On floor</option>
+                <option value="sold">Sold</option>
+                <option value="discontinued">Discontinued</option>
+                <option value="all">All</option>
+            </select>
+        </div>
+        <div id="mPanel" class="m-panel" role="region" aria-live="polite"></div>
+    </main>
+
+    <nav class="m-bottom-nav" id="mBottomNav" hidden aria-label="Main">
+        <button type="button" class="m-tab active" data-tab="floor"><i class="fas fa-store"></i><span>Floor</span></button>
+        <button type="button" class="m-tab" data-tab="projects"><i class="fas fa-project-diagram"></i><span>Projects</span></button>
+        <button type="button" class="m-tab" data-tab="wip"><i class="fas fa-tools"></i><span>WIP</span></button>
+        <button type="button" class="m-tab" data-tab="sales"><i class="fas fa-chart-line"></i><span>Sales</span></button>
+        <button type="button" class="m-tab" data-tab="more"><i class="fas fa-ellipsis-h"></i><span>More</span></button>
+    </nav>
+
+    <div id="mMoreSheet" class="m-sheet" hidden>
+        <div class="m-sheet-head"><h3>More</h3><button type="button" id="mMoreClose" class="m-icon-btn">&times;</button></div>
+        <button type="button" class="m-sheet-item" data-goto="inventory"><i class="fas fa-boxes"></i> Inventory list</button>
+        <button type="button" class="m-sheet-item" data-goto="customers"><i class="fas fa-users"></i> Customers</button>
+        <button type="button" class="m-sheet-item" data-goto="reports"><i class="fas fa-file-alt"></i> Reports</button>
+        <a class="m-sheet-item" href="/" target="_blank" rel="noopener"><i class="fas fa-desktop"></i> Full desktop app</a>
+    </div>
+    <div id="mSheetBackdrop" class="m-sheet-backdrop" hidden></div>
+
+    <script src="/sync-client.js?v=1.0.146"></script>
+    <script src="app.js?v=1.0.146"></script>
+</body>
+</html>

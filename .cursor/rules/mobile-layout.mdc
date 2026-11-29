@@ -1,0 +1,14 @@
+---
+description: Mobile layout breakpoint and card grids — keep CSS and JS in sync
+globs: script.js,styles.css,index.html,test-smoke.js
+alwaysApply: false
+---
+
+# Mobile layout (768px)
+
+- **Single breakpoint:** `max-width: 768px` in CSS; `isMobile()` / `isMobileLayout()` use `matchMedia('(max-width: 768px)')`. Do not use 480px or user-agent-only checks for which view to load.
+- **Data loading:** In `switchTab`, load **either** desktop tables/cards **or** mobile card loaders, not both.
+- **Resize:** `setupViewSynchronization()` refreshes when crossing 768px.
+- **Forms:** 16px inputs on mobile; full-screen modals at ≤768px (see `styles.css`).
+- **Phone nav:** Bottom tab bar at ≤768px; hide `header nav.app-top-nav`. Do not rely on horizontal scroll for primary tabs.
+- **Verify:** `npm run test:smoke` checks 375px and 768px mobile grids.

@@ -39,9 +39,31 @@ node server.js
 - **Form handlers:** Must exist before init: handleAddCustomer, handleEditCustomer, handleAddSale, handleEditSale, handleAddPhoto, handleAddIdea, populateCustomerSelect, setupPhotoPreviews, updateLocationFilters, updateCustomerFilters, showLoadingSpinner, hideLoadingSpinner.
 - **saveData():** Global save to API; only runs after first successful load (`window.__dataLoadedOnce`).
 
+## Shop sales email (Keera / IMAP)
+- **Full audit (mark sold + ambiguous):** `npm run sales:email-audit` → `data/shop-email-audit-latest.json`  
+  Generic register lines (`ORNAMENT`, `3" ORNAMENT`, etc.): auto-match when **exactly one** consignment card is still **Completed** at that tag price.
+- **Poll script:** `npm run sales:email-poll` (dry-run) · `EMAIL_SALES_DRY_RUN=false npm run sales:email-poll:apply`
+- **Weekly auto (Mac):** `npm run sales:email-poll:install-launchd` — needs `.env` IMAP_* and `EMAIL_SALES_DRY_RUN=false` for apply
+- Matches **Flippin' Happy** and **First Avenue** consignment customers (`lib/email-sales/config.js`)
+- Vercel cannot run IMAP; schedule on your Mac only. Manual paste: Reports → Import shop statement
+
 ## Shop commission
 - **10%** for shop consignment customers. Node: `lib/shop-commission.js`. Browser: `SHOP_VENDOR_AUTO_COMMISSION_PERCENT` in `script.js`.
 - Run `npm run test:commission` after changing rates.
+
+## Mobile app (`/m`) + live sync
+
+- **Phone app:** [https://…/m/](https://embroidery-inventory-manager.vercel.app/m/) — PWA (`m/manifest.json`), not the responsive desktop UI.
+- **Sync:** `meta.revision` on `GET /api/snapshot`; `GET /api/sync-status`; `POST /api/sync/patch` with `baseRevision` + `changes[]` (`upsert` / `delete` per doc). **409** = conflict → reload banner.
+- **Clients:** [sync-client.js](sync-client.js) (`window.StitchSync`) polls every **5s** when the tab is visible. Desktop uses patch saves for mark-sold / edit completed when possible.
+- **Tests:** `npm run test:sync`, `npm run test:mobile-m`.
+
+## Mobile layout (legacy responsive desktop)
+- **Breakpoint:** CSS and `isMobile()` / `isMobileLayout()` both use **768px** (`matchMedia('(max-width: 768px)')`). Do not reintroduce UA-only or 480px detection.
+- **Views:** ≤768px shows **mobile card grids**; desktop shows tables/cards. Resize crossing 768px calls `synchronizeViews()`.
+- **Phone nav:** ≤768px uses a **fixed bottom tab bar** (Projects, Floor, WIP, Sales, More); top tab row is hidden. “More” opens Inventory, Customers, Reports, Data.
+- **Verify:** `npm run test:smoke` (375px + 768px). Manual: DevTools phone + real device on **http://localhost:3002**.
+- **PWA:** `manifest.json` linked from `index.html` for home-screen install.
 
 ## Gotchas
 - Open app at http://localhost:3002; opening index.html as file:// will break API calls.
