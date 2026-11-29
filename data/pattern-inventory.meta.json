@@ -1,0 +1,13 @@
+{
+  "generatedAt": "2026-10-10T18:34:32.531Z",
+  "manifestUpdatedAt": "2026-10-10T18:34:28.586Z",
+  "libraryRoot": "/Users/cyndyp/Library/CloudStorage/GoogleDrive-capederson73@gmail.com/My Drive/Embroidery",
+  "workingRoot": "/Users/cyndyp/Desktop/Projects/Embroidery/patterns",
+  "etsyPdfCount": 11044,
+  "totalRows": 11044,
+  "missingSha256": 0,
+  "outputs": {
+    "primary": "/Users/cyndyp/Desktop/Projects/Embroidery/data/pattern-inventory.csv",
+    "catalogCopy": "/Users/cyndyp/Library/CloudStorage/GoogleDrive-capederson73@gmail.com/My Drive/Embroidery/_catalog/PATTERN-INVENTORY.csv"
+  }
+}
