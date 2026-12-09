@@ -5,7 +5,8 @@ const state = {
     inventory: [],
     customers: [],
     sales: [],
-    moreView: null
+    moreView: null,
+    projectEditorOpen: false
 };
 
 function $(id) { return document.getElementById(id); }
@@ -68,7 +69,224 @@ async function loadSnapshot() {
 async function patchItem(item, sale) {
     const changes = [{ collection: 'inventory', op: 'upsert', doc: item }];
     if (sale) changes.push({ collection: 'sales', op: 'upsert', doc: sale });
-  await window.StitchSync.savePatch(changes);
+    await window.StitchSync.savePatch(changes);
+}
+
+async function patchDelete(item) {
+    if (item._id == null) throw new Error('Cannot delete: missing record id');
+    await window.StitchSync.savePatch([{ collection: 'inventory', op: 'delete', doc: { _id: item._id } }]);
+}
+
+function newClientRecordId(index = 0) {
+    return `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function expandQuantityIntoIndividualRecords(baseRecord, quantity) {
+    const count = Math.max(1, Math.min(50, parseInt(quantity, 10) || 1));
+    const unitPrice = parseFloat(baseRecord.price) || 0;
+    const records = [];
+    for (let i = 0; i < count; i++) {
+        records.push({
+            ...baseRecord,
+            _id: newClientRecordId(i),
+            quantity: 1,
+            totalValue: unitPrice
+        });
+    }
+    return records;
+}
+
+function isProjectItem(item) {
+    if (!item || item.type === 'inventory') return false;
+    return item.type === 'project' || !item.type;
+}
+
+function projectList() {
+    const q = ($('mSearch')?.value || '').toLowerCase().trim();
+    return state.inventory.filter(i => {
+        if (!isProjectItem(i)) return false;
+        if (!q) return true;
+        const hay = [i.description, i.name, i.customer, i.notes].filter(Boolean).join(' ').toLowerCase();
+        return hay.includes(q);
+    });
+}
+
+function populateProjectCustomers(selected) {
+    const sel = $('mProjCustomer');
+    if (!sel) return;
+    const prev = selected != null ? selected : sel.value;
+    const names = [...new Set(state.customers.map(c => c.name).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: 'base' })
+    );
+    sel.innerHTML = '<option value="">— None —</option>' + names.map(n =>
+        `<option value="${esc(n)}">${esc(n)}</option>`
+    ).join('');
+    if (prev && names.includes(prev)) sel.value = prev;
+}
+
+function toggleProjectSaleDateField() {
+    const status = $('mProjStatus')?.value;
+    const wrap = $('mProjSaleDateWrap');
+    const dateInput = $('mProjSaleDate');
+    if (!wrap || !dateInput) return;
+    const show = status === 'sold';
+    wrap.hidden = !show;
+    if (show && !dateInput.value) dateInput.value = new Date().toISOString().slice(0, 10);
+}
+
+function openProjectEditor(index) {
+    const isEdit = index != null && index >= 0;
+    const form = $('mProjectForm');
+    const title = $('mProjectSheetTitle');
+    const delBtn = $('mProjectDelete');
+    if (!form || !$('mProjectSheet')) return;
+
+    form.reset();
+    populateProjectCustomers('');
+    $('mProjectIndex').value = isEdit ? String(index) : '';
+
+    if (title) title.textContent = isEdit ? 'Edit project' : 'Add project';
+    if (delBtn) delBtn.hidden = !isEdit;
+
+    if (isEdit) {
+        const item = state.inventory[index];
+        if (!item) return;
+        $('mProjDescription').value = item.description || item.name || '';
+        populateProjectCustomers(item.customer || '');
+        $('mProjStatus').value = item.status || 'pending';
+        $('mProjQuantity').value = String(item.quantity || 1);
+        $('mProjPrice').value = item.price != null ? String(item.price) : '';
+        $('mProjDueDate').value = item.dueDate ? String(item.dueDate).slice(0, 10) : '';
+        $('mProjNotes').value = item.notes || '';
+        if (item.dateSold) $('mProjSaleDate').value = String(item.dateSold).slice(0, 10);
+        $('mProjQuantity').disabled = true;
+    } else {
+        $('mProjStatus').value = 'pending';
+        $('mProjQuantity').value = '1';
+        $('mProjQuantity').disabled = false;
+    }
+    toggleProjectSaleDateField();
+
+    $('mProjectBackdrop').hidden = false;
+    $('mProjectSheet').hidden = false;
+    state.projectEditorOpen = true;
+    requestAnimationFrame(() => $('mProjectSheet').classList.add('open'));
+    $('mProjDescription')?.focus();
+}
+
+function closeProjectEditor() {
+    $('mProjectSheet')?.classList.remove('open');
+    $('mProjectSheet').hidden = true;
+    $('mProjectBackdrop').hidden = true;
+    state.projectEditorOpen = false;
+}
+
+async function saveProjectFromForm(e) {
+    e.preventDefault();
+    const description = $('mProjDescription')?.value.trim();
+    if (!description) {
+        alert('Please enter a description.');
+        return;
+    }
+
+    const idxRaw = $('mProjectIndex')?.value;
+    const isEdit = idxRaw !== '' && idxRaw != null;
+    const status = $('mProjStatus')?.value || 'pending';
+    const price = parseFloat($('mProjPrice')?.value) || 0;
+    const customer = $('mProjCustomer')?.value || '';
+    const dueDate = $('mProjDueDate')?.value || null;
+    const notes = $('mProjNotes')?.value || '';
+
+    try {
+        if (isEdit) {
+            const index = Number(idxRaw);
+            const item = state.inventory[index];
+            if (!item) throw new Error('Project not found');
+            const wasSold = item.status === 'sold';
+            const updated = {
+                ...item,
+                name: description,
+                description,
+                type: 'project',
+                status,
+                price,
+                totalValue: price * (Number(item.quantity) || 1),
+                customer,
+                dueDate,
+                notes
+            };
+            let sale = null;
+            if (status === 'sold' && !wasSold) {
+                const dateSold = $('mProjSaleDate')?.value || new Date().toISOString().slice(0, 10);
+                updated.dateSold = dateSold;
+                sale = buildSimpleSale(updated, dateSold);
+                updated.saleId = sale.id;
+            }
+            await patchItem(updated, sale);
+            state.inventory[index] = updated;
+            if (sale) state.sales.push(sale);
+        } else {
+            const qty = Math.max(1, Math.min(50, parseInt($('mProjQuantity')?.value, 10) || 1));
+            const base = {
+                name: description,
+                description,
+                quantity: 1,
+                price,
+                totalValue: price,
+                type: 'project',
+                status,
+                priority: 'medium',
+                dueDate,
+                notes,
+                customer,
+                location: 'Not specified',
+                patternLink: '',
+                tags: '',
+                reorderPoint: 0,
+                dateAdded: new Date().toISOString(),
+                photo: null,
+                isGift: false
+            };
+            const records = expandQuantityIntoIndividualRecords(base, qty);
+            if (status === 'sold') {
+                const dateSold = $('mProjSaleDate')?.value || new Date().toISOString().slice(0, 10);
+                for (const rec of records) {
+                    rec.status = 'sold';
+                    rec.dateSold = dateSold;
+                    const sale = buildSimpleSale(rec, dateSold);
+                    rec.saleId = sale.id;
+                    await patchItem(rec, sale);
+                    state.inventory.push(rec);
+                    state.sales.push(sale);
+                }
+            } else {
+                const changes = records.map(doc => ({ collection: 'inventory', op: 'upsert', doc }));
+                await window.StitchSync.savePatch(changes);
+                state.inventory.push(...records);
+            }
+        }
+        closeProjectEditor();
+        render();
+    } catch (err) {
+        if (err.status === 409) $('mSyncBanner').hidden = false;
+        alert(err.message || 'Could not save project');
+    }
+}
+
+async function deleteProjectAtIndex(index) {
+    const item = state.inventory[index];
+    if (!item) return;
+    const label = item.description || item.name || 'this project';
+    if (!confirm(`Delete “${label}”? This cannot be undone.`)) return;
+    try {
+        await patchDelete(item);
+        state.inventory.splice(index, 1);
+        closeProjectEditor();
+        render();
+    } catch (err) {
+        if (err.status === 409) $('mSyncBanner').hidden = false;
+        alert(err.message || 'Could not delete project');
+    }
 }
 
 function buildSimpleSale(item, dateSold) {
@@ -136,41 +354,24 @@ function renderFloor(panel) {
 
 function renderProjects(panel) {
     $('mFloorFilter').style.display = 'none';
-    const q = ($('mSearch')?.value || '').toLowerCase().trim();
-    const items = state.inventory.filter(i => {
-        if (i.type === 'inventory') return false;
-        if (q) {
-            const hay = [i.description, i.name, i.customer].filter(Boolean).join(' ').toLowerCase();
-            if (!hay.includes(q)) return false;
-        }
-        return true;
-    }).slice(0, 80);
+    const items = projectList().slice(0, 120);
     panel.innerHTML = items.map(item => {
         const idx = state.inventory.indexOf(item);
+        const price = ((item.quantity || 1) * (item.price || 0)).toFixed(2);
         return `<article class="m-card">
             <h3>${esc(item.description || item.name)}</h3>
-            <div class="m-card-meta">${esc(item.status)} · ${esc(item.customer || '')}</div>
+            <div class="m-card-meta">${esc(item.status || 'pending')} · ${esc(item.customer || 'No customer')} · $${price}</div>
             <div class="m-card-actions">
-                <button type="button" class="m-btn-sm" data-status="${idx}">Cycle status</button>
+                <button type="button" class="m-btn-sm m-btn-edit" data-edit-project="${idx}">Edit</button>
+                <button type="button" class="m-btn-sm m-btn-danger-outline" data-delete-project="${idx}">Delete</button>
             </div>
         </article>`;
-    }).join('') || '<p class="m-muted">No projects.</p>';
-    panel.querySelectorAll('[data-status]').forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const i = Number(btn.dataset.status);
-            const item = state.inventory[i];
-            const order = ['pending', 'in-progress', 'completed', 'sold'];
-            const cur = order.indexOf(item.status) >= 0 ? order.indexOf(item.status) : 0;
-            const next = order[(cur + 1) % order.length];
-            const updated = { ...item, status: next };
-            try {
-                await patchItem(updated, null);
-                state.inventory[i] = updated;
-                render();
-            } catch (e) {
-                if (e.status === 409) $('mSyncBanner').hidden = false;
-            }
-        });
+    }).join('') || '<p class="m-muted">No projects. Tap <strong>Add project</strong> above.</p>';
+    panel.querySelectorAll('[data-edit-project]').forEach(btn => {
+        btn.addEventListener('click', () => openProjectEditor(Number(btn.dataset.editProject)));
+    });
+    panel.querySelectorAll('[data-delete-project]').forEach(btn => {
+        btn.addEventListener('click', () => deleteProjectAtIndex(Number(btn.dataset.deleteProject)));
     });
 }
 
@@ -219,6 +420,8 @@ function renderMore(panel) {
 function render() {
     const panel = $('mPanel');
     if (!panel) return;
+    const addBtn = $('mAddProject');
+    if (addBtn) addBtn.hidden = state.tab !== 'projects';
     if (state.tab === 'floor') renderFloor(panel);
     else if (state.tab === 'projects') renderProjects(panel);
     else if (state.tab === 'wip') renderWip(panel);
@@ -327,5 +530,15 @@ document.querySelectorAll('.m-sheet-item[data-goto]').forEach(btn => {
     $(id)?.addEventListener('input', () => render());
     $(id)?.addEventListener('change', () => render());
 });
+
+$('mAddProject')?.addEventListener('click', () => openProjectEditor(null));
+$('mProjectForm')?.addEventListener('submit', saveProjectFromForm);
+$('mProjectClose')?.addEventListener('click', closeProjectEditor);
+$('mProjectBackdrop')?.addEventListener('click', closeProjectEditor);
+$('mProjectDelete')?.addEventListener('click', () => {
+    const index = Number($('mProjectIndex')?.value);
+    if (!Number.isNaN(index)) deleteProjectAtIndex(index);
+});
+$('mProjStatus')?.addEventListener('change', toggleProjectSaleDateField);
 
 trySession().catch(() => showApp(false));

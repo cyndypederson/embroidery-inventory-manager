@@ -29,5 +29,15 @@ if (!html.includes('StitchSync') && !html.includes('sync-client.js')) {
     console.error('m/index.html missing sync-client');
     process.exit(1);
 }
+if (!html.includes('mProjectForm') || !html.includes('mAddProject')) {
+    console.error('m/index.html missing project CRUD UI');
+    process.exit(1);
+}
+
+const appJs = fs.readFileSync(path.join(root, 'm/app.js'), 'utf8');
+if (!appJs.includes('openProjectEditor') || !appJs.includes('patchDelete')) {
+    console.error('m/app.js missing project CRUD handlers');
+    process.exit(1);
+}
 
 console.log('OK mobile /m scaffold');

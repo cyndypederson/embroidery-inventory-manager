@@ -38,6 +38,9 @@
     <main id="mApp" class="m-main" hidden>
         <div class="m-toolbar">
             <input type="search" id="mSearch" placeholder="Search…" class="m-search">
+            <button type="button" id="mAddProject" class="m-btn m-btn-primary m-toolbar-add" hidden>
+                <i class="fas fa-plus"></i> Add project
+            </button>
             <select id="mFloorFilter" class="m-select" aria-label="Floor filter">
                 <option value="on_floor">On floor</option>
                 <option value="sold">Sold</option>
@@ -65,7 +68,47 @@
     </div>
     <div id="mSheetBackdrop" class="m-sheet-backdrop" hidden></div>
 
-    <script src="/sync-client.js?v=1.0.146"></script>
-    <script src="app.js?v=1.0.146"></script>
+    <div id="mProjectBackdrop" class="m-sheet-backdrop" hidden></div>
+    <div id="mProjectSheet" class="m-sheet m-project-sheet" role="dialog" aria-labelledby="mProjectSheetTitle" aria-modal="true" hidden>
+        <div class="m-sheet-head">
+            <h3 id="mProjectSheetTitle">Project</h3>
+            <button type="button" id="mProjectClose" class="m-icon-btn m-sheet-close" aria-label="Close">&times;</button>
+        </div>
+        <form id="mProjectForm" class="m-project-form">
+            <input type="hidden" id="mProjectIndex" value="">
+            <label>Description <input id="mProjDescription" type="text" required autocomplete="off"></label>
+            <label>Customer
+                <select id="mProjCustomer">
+                    <option value="">— None —</option>
+                </select>
+            </label>
+            <div class="m-form-row">
+                <label>Status
+                    <select id="mProjStatus">
+                        <option value="pending">Pending</option>
+                        <option value="in-progress">In progress</option>
+                        <option value="completed">Completed</option>
+                        <option value="sold">Sold</option>
+                    </select>
+                </label>
+                <label>Qty <input id="mProjQuantity" type="number" min="1" max="50" value="1" inputmode="numeric"></label>
+            </div>
+            <label id="mProjSaleDateWrap" hidden>Sale date
+                <input id="mProjSaleDate" type="date">
+            </label>
+            <div class="m-form-row">
+                <label>Price <input id="mProjPrice" type="number" min="0" step="0.01" inputmode="decimal"></label>
+                <label>Due <input id="mProjDueDate" type="date"></label>
+            </div>
+            <label>Notes <textarea id="mProjNotes" rows="3"></textarea></label>
+            <div class="m-project-form-actions">
+                <button type="submit" class="m-btn m-btn-primary">Save</button>
+                <button type="button" id="mProjectDelete" class="m-btn m-btn-danger" hidden>Delete</button>
+            </div>
+        </form>
+    </div>
+
+    <script src="/sync-client.js?v=1.0.147"></script>
+    <script src="app.js?v=1.0.147"></script>
 </body>
 </html>
