@@ -116,9 +116,8 @@ heroku open
 ## 🔒 Security for Free Hosting
 
 ### Before going live:
-1. **Enable authentication** in `data/auth.json`
-2. **Change default password**
-3. **Set strong credentials**
+1. Set `ADMIN_USERNAME`, `ADMIN_PASSWORD` and `SESSION_SECRET` in the private hosting environment.
+2. Verify sign-in and confirm inventory APIs require a session.
 
 ### Free Security Features:
 - **HTTPS** (automatic on most platforms)

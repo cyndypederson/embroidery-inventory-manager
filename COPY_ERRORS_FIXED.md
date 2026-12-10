@@ -64,7 +64,7 @@ async function saveData() {
 ## 🔄 Next Steps:
 
 1. **Refresh your browser** to get the updated JavaScript
-2. **Login** with admin/Kobe#1 when prompted
+2. **Login** with the configured administrator credentials when prompted
 3. **Try copying an item** - it should work without errors now
 4. **Check the console** - should be much cleaner with fewer errors
 

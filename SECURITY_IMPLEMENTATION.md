@@ -8,11 +8,11 @@ This document describes the security features implemented in the Embroidery Inve
 ### 1. Authentication System
 - **Session-based authentication** using express-session
 - **Password protection** for all add/edit/delete operations
-- **Configurable** - can be enabled/disabled via `data/auth.json`
+- **Administrator credentials** are configured through private environment settings.
 - **24-hour session timeout** for security
 
 ### 2. Protected Operations
-The following operations require authentication when enabled:
+The following operations require authentication:
 - ✅ Adding/editing/deleting inventory items
 - ✅ Adding/editing/deleting customers
 - ✅ Adding/editing/deleting sales
@@ -26,28 +26,9 @@ The following operations require authentication when enabled:
 - ⚠️ **Edit/Delete** buttons will be hidden unless authenticated
   - Note: Server allows all ideas operations, but client UI controls edit/delete access
 
-## 🔧 How to Enable Authentication
+## Authentication configuration
 
-### Step 1: Edit the auth configuration
-Edit `/data/auth.json`:
-```json
-{
-  "username": "admin",
-  "password": "YOUR_SECURE_PASSWORD_HERE",
-  "enabled": true
-}
-```
-
-**Important**: Change the default password!
-
-### Step 2: Restart the server
-```bash
-npm start
-```
-
-### Step 3: Login when prompted
-- When authentication is enabled, you'll be prompted to login
-- Use the credentials from your `auth.json` file
+The desktop and phone use the same Express login. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in the local environment or in the hosting environment as appropriate. Restart the local server after an environment change. Inventory, customers, sales, invoices and sync endpoints require a session.
 
 ## 🛡️ Security Audit Results
 
@@ -102,26 +83,13 @@ npm update vercel
 
 ## 🚨 Emergency Actions
 
-### If You Suspect Unauthorized Access:
-1. **Immediately** change your password in `data/auth.json`
-2. **Restart** the server to invalidate all sessions
-3. **Review** your data for unauthorized changes
-4. **Restore** from backup if needed
+### If You Suspect Unauthorized Access
 
-### To Disable Authentication Temporarily:
-Edit `data/auth.json` and set:
-```json
-{
-  "enabled": false
-}
-```
-Then restart the server.
+Review access and recent data changes. Coordinate credential changes and session invalidation through the administrator and hosting environment.
 
 ## 📋 Additional Security Measures Not Yet Implemented
 
 ### Optional Enhancements (for future):
-- [ ] Password hashing (currently storing plain text passwords)
-- [ ] Rate limiting for login attempts
 - [ ] Two-factor authentication (2FA)
 - [ ] Audit logging of all changes
 - [ ] Role-based access control (admin vs viewer)
@@ -130,8 +98,7 @@ Then restart the server.
 
 ## 🔍 Security Checklist Before Sharing Externally
 
-- [ ] Change default password in `data/auth.json`
-- [ ] Enable authentication (`"enabled": true`)
+- [ ] Set administrator credentials in the private hosting environment
 - [ ] Test login/logout functionality
 - [ ] Verify all protected operations require authentication
 - [ ] Set up automatic backups

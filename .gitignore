@@ -45,3 +45,6 @@ public/patterns/
 ngrok
 .vercel
 .env
+
+# Retired local authentication file
+/data/auth.json

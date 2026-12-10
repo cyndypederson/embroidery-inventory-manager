@@ -1,8 +1,6 @@
 # Agent / Project memory
 
-Cursor loads **`.cursor/rules/`** automatically. This file is extra detail for humans and agents.
-
-Use this file to remember project context, gotchas, and how things work.
+Start with [AGENTS.md](AGENTS.md) for project instructions. This handbook documents project behavior and historical context.
 
 ## Project
 - **Name:** CyndyP StitchCraft Inventory (Embroidery Inventory Manager)
@@ -16,17 +14,17 @@ Use this file to remember project context, gotchas, and how things work.
 cd /Users/cyndyp/Desktop/Projects/Embroidery
 node server.js
 ```
-- Before deploy: `npm run test:ci` (fast). With server up: `npm run test:smoke` and optionally `node security-test.js`.
+- Follow the verification commands in [AGENTS.md](AGENTS.md). Keep mutable tests on synthetic or isolated databases.
 - Requires `.env` with `MONGODB_URI` (and optional `PORT=3002`, `DB_NAME`).
 - Open **http://localhost:3002** in the browser (not file://).
 
 ## Data & persistence
 - **Primary store:** MongoDB Atlas. Collections: inventory, customers, sales, invoices, sessions.
-- **Client save path:** Authenticated `GET/POST /api/snapshot` (Mongo transaction when supported; save **fails** if transaction fails — no silent partial replace). Legacy per-collection `/api/inventory` etc. remain for compatibility but are deprecated.
+- **Client save path:** Authenticated `GET/POST /api/snapshot` (snapshot writes require a base revision and a MongoDB transaction). Legacy per-collection `/api/inventory` etc. remain for compatibility but are deprecated.
 - **Auth:** `ADMIN_USERNAME` / `ADMIN_PASSWORD` in env (Vercel + local `.env`). No default password in `server.js`.
 - **LocalStorage keys:** Prefixed by tenant id (`embroidery_inventory`, etc.) with migration from legacy `embroideryInventory` keys.
-- **data/*.json:** Local seed/backup files only; not served as public static files on Vercel production.
-- **Same data on local + production:** Use the same `MONGODB_URI` (and `DB_NAME`) in Vercel env as in local `.env`, then redeploy.
+- **data/*.json:** Local seed and backup files. The Express asset router and Vercel configuration omit them.
+- **Database targets:** Keep development and production targets separate for mutable verification. The offline and fixture suites do not read database credentials.
 
 ## Backups
 - **backups/pre-fix-YYYYMMDD_HHMMSS/:** Timestamped backups of script.js, index.html, server.js, styles.css, vercel.json, data/. May include `*_from_api.json` snapshots of current DB.
@@ -56,13 +54,13 @@ node server.js
 - **Phone app:** [https://…/m/](https://embroidery-inventory-manager.vercel.app/m/) — PWA (`m/manifest.json`), not the responsive desktop UI.
 - **Sync:** `meta.revision` on `GET /api/snapshot`; `GET /api/sync-status`; `POST /api/sync/patch` with `baseRevision` + `changes[]` (`upsert` / `delete` per doc). **409** = conflict → reload banner.
 - **Clients:** [sync-client.js](sync-client.js) (`window.StitchSync`) polls every **5s** when the tab is visible. Desktop uses patch saves for mark-sold / edit completed when possible.
-- **Tests:** `npm run test:sync`, `npm run test:mobile-m`.
+- **Tests:** `npm run test:sync`, `npm run test:mobile-m`. See [TESTING.md](TESTING.md) for the isolated MongoDB check.
 
 ## Mobile layout (legacy responsive desktop)
 - **Breakpoint:** CSS and `isMobile()` / `isMobileLayout()` both use **768px** (`matchMedia('(max-width: 768px)')`). Do not reintroduce UA-only or 480px detection.
 - **Views:** ≤768px shows **mobile card grids**; desktop shows tables/cards. Resize crossing 768px calls `synchronizeViews()`.
 - **Phone nav:** ≤768px uses a **fixed bottom tab bar** (Projects, Floor, WIP, Sales, More); top tab row is hidden. “More” opens Inventory, Customers, Reports, Data.
-- **Verify:** `npm run test:smoke` (375px + 768px). Manual: DevTools phone + real device on **http://localhost:3002**.
+- **Verify:** `npm run test:smoke:isolated` (375px, 768px and 769px). Manual: DevTools phone + real device on **http://localhost:3002**.
 - **PWA:** `manifest.json` linked from `index.html` for home-screen install.
 
 ## Gotchas

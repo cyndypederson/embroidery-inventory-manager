@@ -1,9 +1,12 @@
-/* global window, document, fetch */
+/* Browser sync client — also at public/sync-client.js */
 'use strict';
 
 (function initSyncClient(global) {
     const POLL_MS = 5000;
-    let serverRevision = 0;
+    let serverRevision = null;
+    let conflictPending = false;
+    let polling = false;
+    let reloading = false;
     let pollTimer = null;
     let isDirty = false;
     let onReload = null;
@@ -13,11 +16,24 @@
     function setRevision(meta) {
         if (meta && meta.revision != null) {
             serverRevision = Number(meta.revision);
+            conflictPending = false;
         }
     }
 
     function getRevision() {
         return serverRevision;
+    }
+
+    function writableRevision() {
+        if (conflictPending || reloading || serverRevision === null) {
+            throw Object.assign(new Error('Reload current data before saving'), { status: 409 });
+        }
+        return serverRevision;
+    }
+
+    function reportConflict(meta) {
+        conflictPending = true;
+        if (onConflict) onConflict({ meta });
     }
 
     function setDirty(flag) {
@@ -37,7 +53,8 @@
     }
 
     async function savePatch(changes, { baseRevision } = {}) {
-        const rev = baseRevision != null ? baseRevision : serverRevision;
+        const currentRevision = writableRevision();
+        const rev = baseRevision ?? currentRevision;
         const res = await fetch('/api/sync/patch', {
             method: 'POST',
             credentials: 'include',
@@ -46,8 +63,7 @@
         });
         if (res.status === 409) {
             const body = await res.json().catch(() => ({}));
-            if (body.meta) setRevision(body.meta);
-            if (onConflict) onConflict(body);
+            reportConflict(body.meta);
             const err = new Error('Revision conflict');
             err.status = 409;
             throw err;
@@ -62,17 +78,21 @@
     }
 
     async function pollOnce() {
-        if (document.visibilityState !== 'visible') return;
+        if (document.visibilityState !== 'visible' || polling) return;
+        polling = true;
         try {
             const status = await fetchStatus();
             const remote = Number(status.revision);
-            if (remote === serverRevision) return;
+            if (remote <= serverRevision || conflictPending) return;
             if (onRemoteChange) onRemoteChange(status);
-            if (isDirty) return;
-            setRevision(status);
-            if (onReload) await onReload(status);
-        } catch (_) {
-            /* ignore transient network errors */
+            if (isDirty || !onReload) return;
+            reloading = true;
+            await onReload(status);
+        } catch (error) {
+            console.warn('Could not refresh shared data:', error.message);
+        } finally {
+            reloading = false;
+            polling = false;
         }
     }
 
@@ -92,6 +112,8 @@
     global.StitchSync = {
         setRevision,
         getRevision,
+        writableRevision,
+        reportConflict,
         setDirty,
         configure,
         savePatch,
