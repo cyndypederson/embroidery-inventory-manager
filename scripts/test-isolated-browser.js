@@ -14,6 +14,7 @@ async function run() {
     let authenticated = false;
     let revision = 0;
     let patchRequests = 0;
+    const sales = new Map();
     let inventory = [{
         _id: 'seed', description: 'Seed project', type: 'project',
         status: 'pending', quantity: 1, price: 10
@@ -28,13 +29,19 @@ async function run() {
         res.json({ success: true });
     });
     app.get('/api/snapshot', (_, res) => authenticated
-        ? res.json({ meta: { revision }, inventory, customers: [], sales: [], invoices: [] })
+        ? res.json({ meta: { revision }, inventory, customers: [], sales: Array.from(sales.values()), invoices: [] })
         : res.sendStatus(401));
     app.get('/api/sync-status', (_, res) => res.json({ revision }));
     app.post('/api/sync/patch', (req, res) => {
         patchRequests += 1;
         if (req.body.baseRevision !== revision) return res.status(409).json({ meta: { revision } });
-        for (const { op, doc } of req.body.changes) {
+        for (const { collection, op, doc } of req.body.changes) {
+            if (collection === 'sales') {
+                if (op === 'upsert') sales.set(doc.id, doc);
+                else sales.delete(doc.id);
+                continue;
+            }
+            assert.equal(collection, 'inventory');
             inventory = inventory.filter(item => item._id !== doc._id);
             if (op === 'upsert') inventory.push(doc);
         }
@@ -64,7 +71,12 @@ async function run() {
         await page.evaluateOnNewDocument(() => {
             window.fixtureAlerts = [];
             window.alert = message => window.fixtureAlerts.push(message);
-            window.confirm = () => true;
+            window.fixtureConfirmations = [];
+            window.fixtureConfirmAnswer = true;
+            window.confirm = message => {
+                window.fixtureConfirmations.push(message);
+                return window.fixtureConfirmAnswer;
+            };
         });
         await page.setViewport({ width: 375, height: 812 });
         await page.setRequestInterception(true);
@@ -119,7 +131,7 @@ async function run() {
         assert.equal(revision, 3);
         await editProject('Seed project');
         await page.$eval('#mProjDescription', input => { input.value = 'Unsubmitted phone draft'; });
-        inventory[0].description = 'Other device edit';
+        inventory[0].price = 42;
         revision += 1;
         for (let attempt = 0; attempt < 2; attempt++) {
             await page.$eval('#mProjectForm', form => form.requestSubmit());
@@ -128,12 +140,63 @@ async function run() {
             assert.match(message, /revision conflict|reload current data/i);
         }
         assert.equal(patchRequests, 4, 'The second stale attempt must stay on the client');
-        assert.equal(inventory[0].description, 'Other device edit');
+        assert.equal(inventory[0].price, 42);
         await page.$eval('#mSyncReload', button => button.click());
         await page.waitForSelector('#mSyncBanner[hidden]');
         assert.equal(await page.$eval('#mProjDescription', input => input.value), 'Unsubmitted phone draft');
-        await page.$eval('#mProjectClose', button => button.click());
-        console.log('OK phone project create, edit, delete, conflict and reload at 375px');
+        await page.$eval('#mProjectForm', form => form.requestSubmit());
+        await page.waitForSelector('#mProjectSheet[hidden]');
+        assert.equal(inventory[0].description, 'Unsubmitted phone draft');
+        assert.equal(inventory[0].price, 42, 'A post-reload save must preserve an untouched remote price');
+        assert.equal(patchRequests, 5);
+
+        await editProject('Unsubmitted phone draft');
+        await page.$eval('#mProjDescription', input => { input.value = 'Second phone draft'; });
+        inventory[0].description = 'Other device edit';
+        revision += 1;
+        await page.$eval('#mProjectForm', form => form.requestSubmit());
+        await page.waitForSelector('#mSyncBanner:not([hidden])');
+        await page.$eval('#mSyncReload', button => button.click());
+        await page.waitForSelector('#mSyncBanner[hidden]');
+        await page.evaluate(() => { window.fixtureConfirmAnswer = false; });
+        await page.$eval('#mProjectForm', form => form.requestSubmit());
+        assert.match(await page.evaluate(() => window.fixtureConfirmations.at(-1)), /Description/);
+        assert.equal(inventory[0].description, 'Other device edit');
+        assert.equal(patchRequests, 6);
+        await page.evaluate(() => { window.fixtureConfirmAnswer = true; });
+        await page.$eval('#mProjectForm', form => form.requestSubmit());
+        await page.waitForSelector('#mProjectSheet[hidden]');
+        assert.equal(inventory[0].description, 'Second phone draft');
+        console.log('OK phone CRUD, post-reload field merge and overlapping edit confirmation at 375px');
+
+        await page.$eval('#mAddProject', button => button.click());
+        await page.waitForSelector('#mProjectSheet.open:not([hidden])');
+        await page.$eval('#mProjDescription', input => { input.value = 'Batch sale fixture'; });
+        await page.$eval('#mProjQuantity', input => { input.value = '3'; });
+        await page.$eval('#mProjPrice', input => { input.value = '12'; });
+        await page.select('#mProjStatus', 'sold');
+        await page.$eval('#mProjectForm', form => {
+            // Force the original timestamp and random suffix to repeat within one submission.
+            const originalNow = Date.now;
+            const originalRandom = Math.random;
+            Date.now = () => 123456789;
+            Math.random = () => 0.5;
+            try {
+                form.requestSubmit();
+            } finally {
+                Date.now = originalNow;
+                Math.random = originalRandom;
+            }
+        });
+        await page.waitForSelector('#mProjectSheet[hidden]');
+        const sold = inventory.filter(item => item.description === 'Batch sale fixture');
+        assert.equal(sold.length, 3);
+        assert.equal(sales.size, 3);
+        for (const item of sold) {
+            assert.equal(item.status, 'sold');
+            assert.equal(sales.get(item.saleId)?.itemId, item._id);
+        }
+        console.log('OK bulk sold projects retain one sale per project with a repeated clock and random suffix');
 
         if (!process.argv.includes('--phone-only')) {
             await page.setViewport({ width: 375, height: 812 });
