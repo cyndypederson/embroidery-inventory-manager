@@ -160,31 +160,23 @@ class ComprehensiveTestSuite {
             return;
         }
         
-        // Try to login using the API endpoint
-        await this.page.evaluate(async () => {
-            try {
-                const response = await fetch('/api/login', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    credentials: 'include',
-                    body: JSON.stringify({ 
-                        username: 'admin', 
-                        password: 'Kobe#1' 
-                    })
-                });
-                
-                if (response.ok) {
-                    console.log('✅ Logged in successfully');
-                    // Reload to update auth state
-                    await checkAuthStatus();
-                } else {
-                    console.error('❌ Login failed');
-                }
-            } catch (error) {
-                console.error('❌ Login error:', error);
-            }
-        });
-        
+        const username = process.env.TEST_ADMIN_USERNAME || 'admin';
+        const password = process.env.TEST_ADMIN_PASSWORD;
+        if (!password) {
+            throw new Error('Set TEST_ADMIN_PASSWORD for the isolated test server.');
+        }
+
+        const authenticated = await this.page.evaluate(async credentials => {
+            const response = await fetch('/api/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(credentials)
+            });
+            if (response.ok) await checkAuthStatus();
+            return response.ok;
+        }, { username, password });
+        if (!authenticated) throw new Error('Isolated test login failed.');
         await sleep(1000);
         console.log('✅ Login completed');
     }

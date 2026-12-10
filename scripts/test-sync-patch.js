@@ -21,39 +21,49 @@ assert.deepStrictEqual(docFilter('inventory', { _id: '177' }), { _id: '177' });
 
 console.log('OK sync patch unit tests');
 
-require('dotenv').config();
-if (process.env.MONGODB_URI) {
-    const { MongoClient } = require('mongodb');
-    const { getSyncMeta, bumpSyncRevision } = require('../lib/sync/meta');
-    const { applyPatch } = require('../lib/sync/patch');
+assert.throws(() => docFilter('inventory', { _id: {} }), /doc\._id/);
 
-    (async () => {
-        const client = new MongoClient(process.env.MONGODB_URI);
-        await client.connect();
-        const db = client.db(process.env.DB_NAME || 'embroidery_inventory');
-        const meta = await getSyncMeta(db);
-        const base = Number(meta.revision);
-        const testId = `sync-test-${Date.now()}`;
-        try {
-            const after = await applyPatch(db, base, [{
-                collection: 'inventory',
-                op: 'upsert',
-                doc: { _id: testId, description: 'Sync patch test', status: 'pending', type: 'project' }
-            }], { mongoClient: client });
-            assert.ok(after.revision > base);
-            const conflict = await applyPatch(db, base, [{
-                collection: 'inventory',
-                op: 'delete',
-                doc: { _id: testId }
-            }], { mongoClient: client }).catch(e => e);
-            assert.strictEqual(conflict.status, 409);
-            await db.collection('inventory').deleteOne({ _id: testId });
-            console.log('OK sync patch integration tests');
-        } finally {
-            await client.close();
+async function checkClientConflictRecovery() {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    let reloads = 0;
+    let posts = 0;
+    const context = vm.createContext({
+        document: { visibilityState: 'visible' },
+        console: { warn() {} },
+        fetch: async (_, options) => {
+            if (options.method === 'POST') {
+                posts += 1;
+                return { status: 409, json: async () => ({ meta: { revision: 3 } }) };
+            }
+            return { ok: true, json: async () => ({ revision: 3 }) };
         }
-    })().catch(err => {
-        console.error('Integration test failed:', err.message);
-        process.exit(1);
     });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../sync-client.js'), 'utf8'), context);
+    const sync = context.StitchSync;
+    sync.setRevision({ revision: 2 });
+    sync.configure({
+        onReload: async () => {
+            reloads += 1;
+            if (reloads === 1) throw new Error('Fixture reload failure');
+            sync.setRevision({ revision: 3 });
+        }
+    });
+    await sync.pollOnce();
+    assert.equal(sync.getRevision(), 2);
+    await sync.pollOnce();
+    assert.equal(reloads, 2);
+    assert.equal(sync.getRevision(), 3);
+
+    sync.setRevision({ revision: 2 });
+    await assert.rejects(sync.savePatch([]), { status: 409 });
+    assert.equal(sync.getRevision(), 2);
+    await assert.rejects(sync.savePatch([]), { status: 409 });
+    assert.equal(posts, 1);
 }
+
+checkClientConflictRecovery().then(() => console.log('OK browser sync conflict and reload tests')).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

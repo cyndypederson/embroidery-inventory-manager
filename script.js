@@ -6060,11 +6060,13 @@ async function persistInvoices() {
     try {
         const response = await fetch('/api/invoices', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json',
+                'X-Base-Revision': String(window.StitchSync.getRevision()) },
             credentials: 'include',
             body: JSON.stringify(invoices)
         });
         if (!response.ok) {
+            if (response.status === 409) window.StitchSync.reportConflict();
             const errText = await response.text().catch(() => response.statusText);
             if (response.status === 401 || response.status === 403) {
                 showNotification('Invoice saved on this device only — log in to sync to the cloud', 'warning');
@@ -6073,6 +6075,8 @@ async function persistInvoices() {
             }
             throw new Error(errText || response.statusText);
         }
+        const result = await response.json();
+        window.StitchSync.setRevision(result.meta);
         return true;
     } catch (error) {
         console.warn('Invoice cloud save failed (kept in browser storage):', error.message);
@@ -7737,13 +7741,12 @@ function initStitchSyncPolling() {
     window.StitchSync.configure({
         onConflict: () => showSyncConflictBanner(),
         onReload: async () => {
-            await loadDataFromAPI({ force: true });
-            hideSyncConflictBanner();
+            if (window.isModifying || window.isSaving || document.querySelector('.modal[style*="display: block"]')) return;
+            await loadDataFromAPI({ force: true, syncRefresh: true });
         }
     });
     document.getElementById('syncConflictReloadBtn')?.addEventListener('click', async () => {
-        hideSyncConflictBanner();
-        await loadDataFromAPI({ force: true });
+        if (await loadDataFromAPI({ force: true, syncRefresh: true })) hideSyncConflictBanner();
     });
     document.getElementById('syncConflictDismissBtn')?.addEventListener('click', () => hideSyncConflictBanner());
     window.StitchSync.startPolling();
@@ -7820,6 +7823,7 @@ async function loadDataFromAPI(options = {}) {
         updateConnectionStatus('connected');
         refreshReportsTabAfterDataLoad();
         initStitchSyncPolling();
+        return true;
     } catch (error) {
         console.error('❌ API data loading failed:', error.message);
         hideLoadingSpinner('load');
@@ -7838,6 +7842,8 @@ async function loadDataFromAPI(options = {}) {
             loadDataFromAPI();
         });
         
+        if (options.syncRefresh) return false;
+        window.StitchSync?.reportConflict();
         console.log('🔄 Falling back to localStorage...');
         loadDataFromLocalStorage();
         updateConnectionStatus('disconnected');
@@ -7959,40 +7965,26 @@ async function switchTab(tabName) {
     
     // Load data for the tab
     if (tabName === 'projects') {
-        // Load projects - use EITHER desktop cards OR mobile cards, not both
-        if (isMobile()) {
-            debugLog('📱 Mobile detected - loading mobile cards only');
-            loadMobileInventoryCards();
-            // Ensure desktop cards are hidden
-            const desktopContainer = document.getElementById('projectsCards');
-            if (desktopContainer) desktopContainer.style.display = 'none';
-        } else {
-            debugLog('🖥️ Desktop detected - loading desktop cards only');
-            loadProjectsCards(); // Load projects as cards
-            // Ensure mobile cards are hidden
-            const mobileContainer = document.getElementById('mobileInventoryCards');
-            if (mobileContainer) mobileContainer.style.display = 'none';
-        }
+        const mobile = isMobileLayout();
+        const desktopContainer = document.getElementById('projectsCards');
+        const mobileContainer = document.getElementById('mobileInventoryCards');
+        if (desktopContainer) desktopContainer.style.display = mobile ? 'none' : '';
+        if (mobileContainer) mobileContainer.style.display = mobile ? '' : 'none';
+        if (mobile) loadMobileInventoryCards();
+        else loadProjectsCards();
         // Hide pagination for projects - not needed
         const projectsPagination = document.getElementById('projectsPagination');
         if (projectsPagination) {
             projectsPagination.style.display = 'none';
         }
     } else if (tabName === 'inventory') {
-        // Load inventory - use EITHER desktop cards OR mobile cards, not both
-        if (isMobile()) {
-            debugLog('📱 Mobile detected - loading mobile inventory cards only');
-            loadMobileInventoryItemsCards();
-            // Ensure desktop cards are hidden
-            const desktopContainer = document.getElementById('inventoryCards');
-            if (desktopContainer) desktopContainer.style.display = 'none';
-        } else {
-            debugLog('🖥️ Desktop detected - loading desktop inventory cards only');
-            loadInventoryCards();
-            // Ensure mobile cards are hidden
-            const mobileContainer = document.getElementById('mobileInventoryItemsCards');
-            if (mobileContainer) mobileContainer.style.display = 'none';
-        }
+        const mobile = isMobileLayout();
+        const desktopContainer = document.getElementById('inventoryCards');
+        const mobileContainer = document.getElementById('mobileInventoryItemsCards');
+        if (desktopContainer) desktopContainer.style.display = mobile ? 'none' : '';
+        if (mobileContainer) mobileContainer.style.display = mobile ? '' : 'none';
+        if (mobile) loadMobileInventoryItemsCards();
+        else loadInventoryCards();
         // Hide pagination for inventory - not needed
         const inventoryPagination = document.getElementById('inventoryPagination');
         if (inventoryPagination) {
@@ -8081,9 +8073,9 @@ async function switchTab(tabName) {
 let lastLoadData = 0;
 const LOAD_DATA_THROTTLE = 1000; // 1 second throttle
 
-function loadData() {
+function loadData({ force = false } = {}) {
     const now = Date.now();
-    if (now - lastLoadData < LOAD_DATA_THROTTLE) {
+    if (!force && now - lastLoadData < LOAD_DATA_THROTTLE) {
         debugLog('📊 loadData throttled, skipping...');
         return;
     }
@@ -8293,6 +8285,7 @@ async function saveDataToAPI() {
     console.log('🌐 isSaving:', window.isSaving, 'isModifying:', window.isModifying);
 
     const payload = {
+        baseRevision: window.StitchSync.writableRevision(),
         inventory: Array.isArray(inventory) ? inventory : [],
         customers: Array.isArray(customers) ? customers : [],
         sales: Array.isArray(sales) ? sales : [],
@@ -8305,6 +8298,12 @@ async function saveDataToAPI() {
         credentials: 'include',
         body: JSON.stringify(payload)
     });
+
+    if (response.status === 409) {
+        const body = await response.json().catch(() => ({}));
+        window.StitchSync.reportConflict(body.meta);
+        throw Object.assign(new Error('Shared data changed. Reload before saving.'), { status: 409 });
+    }
 
     if (!response.ok) {
         const errorText = await response.text().catch(() => response.statusText);
@@ -8467,7 +8466,7 @@ async function saveData(options = {}) {
                     window.isModifying = false;
                     return;
                 }
-                console.warn('Patch save failed, falling back to full snapshot:', patchErr);
+                throw patchErr;
             }
         }
 
@@ -8625,6 +8624,10 @@ async function syncLocalOnlyInventoryToCloud() {
             return 0;
         }
 
+        if (window.StitchSync.writableRevision() !== cloud.meta?.revision) {
+            window.StitchSync.reportConflict(cloud.meta);
+            throw new Error('Shared data changed. Reload before syncing local records.');
+        }
         inventory = [...cloudInv, ...missingInv];
         customers = [...cloudCust, ...missingCust];
         sales = [...cloudSales, ...missingSales];
@@ -8731,7 +8734,7 @@ function validateDataIntegrity() {
     }
 }
 
-function synchronizeViews() {
+function synchronizeViews(options) {
     // Skip synchronization if we're in the middle of any data modification
     if (window.isSaving || window.isModifying) {
         console.log('🔄 Skipping synchronizeViews - modification in progress');
@@ -8739,8 +8742,8 @@ function synchronizeViews() {
     }
     
     console.log('🔄 Synchronizing views');
-    // Refresh all tabs to ensure desktop and mobile are in sync
-    loadData();
+    // Render the current tab in the appropriate layout.
+    loadData(options);
     
     // Note: Mobile card refreshes are handled within the individual load functions
     // (loadInventoryTable, loadWIPTab, etc.) so we don't need to call them separately
@@ -8753,7 +8756,7 @@ function setupViewSynchronization() {
     lastMobileLayout = isMobileLayout();
     document.documentElement.classList.toggle('layout-mobile', lastMobileLayout);
     document.documentElement.classList.toggle('layout-desktop', !lastMobileLayout);
-    synchronizeViews();
+    synchronizeViews({ force: true });
   };
 
   const mql = getMobileLayoutMediaQuery();

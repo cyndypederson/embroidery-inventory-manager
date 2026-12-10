@@ -11,4 +11,4 @@ alwaysApply: false
 - **Resize:** `setupViewSynchronization()` refreshes when crossing 768px.
 - **Forms:** 16px inputs on mobile; full-screen modals at ≤768px (see `styles.css`).
 - **Phone nav:** Bottom tab bar at ≤768px; hide `header nav.app-top-nav`. Do not rely on horizontal scroll for primary tabs.
-- **Verify:** `npm run test:smoke` checks 375px and 768px mobile grids.
+- **Verify:** `npm run test:smoke:isolated` checks 375px, 768px and 769px.

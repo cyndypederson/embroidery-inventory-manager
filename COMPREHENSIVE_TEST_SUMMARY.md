@@ -21,7 +21,7 @@
 - ✅ Added login function for authenticated tests
 
 ### 3. **Authentication Integration**
-- ✅ Test suite now logs in with admin/Kobe#1
+- ✅ Test suite now logs in with the configured administrator credentials
 - ✅ Session cookies properly maintained
 - ✅ API calls include credentials
 

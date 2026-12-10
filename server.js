@@ -29,9 +29,10 @@ let db;
 let mongoClient;
 
 const ALL_TABS = ['projects', 'inventory', 'customers', 'wip', 'completed', 'sales', 'reports', 'data'];
-const SNAPSHOT_COLLECTIONS = ['inventory', 'customers', 'sales', 'invoices'];
-const { getSyncMeta, bumpSyncRevision, syncMetaResponse } = require('./lib/sync/meta');
+const { getSyncMeta, syncMetaResponse } = require('./lib/sync/meta');
 const { applyPatch } = require('./lib/sync/patch');
+const { requireBaseRevision } = require('./lib/sync/transaction');
+const { readSnapshot, writeSnapshot, replaceCollections } = require('./lib/sync/snapshot');
 
 function resolveSessionSecret() {
     if (process.env.SESSION_SECRET) {
@@ -316,24 +317,7 @@ app.use((req, res, next) => {
     next();
 });
 
-// Special endpoint for script.js with aggressive cache busting
-app.get('/script.js', (req, res) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0, private, no-transform');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-    res.setHeader('Last-Modified', new Date().toUTCString());
-    res.setHeader('ETag', `"${Date.now()}-${Math.random()}"`);
-    res.sendFile(path.join(__dirname, 'script.js'));
-});
-
-app.get(['/m', '/m/'], (req, res) => {
-    res.sendFile(path.join(__dirname, 'm', 'index.html'));
-});
-
-// Specific routes first (before general static)
-app.use('/logos', express.static(path.join(__dirname, 'public', 'logos')));
-// General static route last
-app.use(express.static(path.join(__dirname)));
+app.use(require('./lib/public-assets'));
 
 // Version check endpoint for debugging
 app.get('/version.json', (req, res) => {
@@ -622,49 +606,11 @@ app.post('/api/logout', (req, res) => {
     });
 });
 
-async function replaceCollectionInTransaction(database, name, data, session) {
-    const col = database.collection(name);
-    await col.deleteMany({}, { session });
-    const rows = Array.isArray(data) ? data : [];
-    if (rows.length > 0) {
-        await col.insertMany(rows, { session });
-    }
-}
-
-async function saveSnapshotCollections(database, payload) {
-    const runSequential = async () => {
-        for (const name of SNAPSHOT_COLLECTIONS) {
-            const col = database.collection(name);
-            await col.deleteMany({});
-            const rows = Array.isArray(payload[name]) ? payload[name] : [];
-            if (rows.length > 0) {
-                await col.insertMany(rows);
-            }
-        }
-    };
-
-    if (!mongoClient) {
-        await runSequential();
-        return;
-    }
-
-    try {
-        const session = mongoClient.startSession();
-        try {
-            await session.withTransaction(async () => {
-                for (const name of SNAPSHOT_COLLECTIONS) {
-                    await replaceCollectionInTransaction(database, name, payload[name], session);
-                }
-            });
-        } finally {
-            await session.endSession();
-        }
-    } catch (error) {
-        console.error('Snapshot transaction failed:', error.message);
-        const err = new Error('Snapshot save failed — database left unchanged');
-        err.cause = error;
-        throw err;
-    }
+function sendWriteError(res, error, message) {
+    if (error.status === 409) return res.status(409).json({ error: error.message, meta: error.meta });
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    console.error(message, error.message);
+    return res.status(500).json({ error: message });
 }
 
 app.get('/api/snapshot', requireSessionAuth, async (req, res) => {
@@ -673,17 +619,7 @@ app.get('/api/snapshot', requireSessionAuth, async (req, res) => {
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        const metaDoc = await getSyncMeta(database);
-        const [inventory, customers, sales, invoices] = await Promise.all(
-            SNAPSHOT_COLLECTIONS.map((name) => database.collection(name).find({}).toArray())
-        );
-        res.json({
-            meta: syncMetaResponse(metaDoc),
-            inventory,
-            customers,
-            sales,
-            invoices
-        });
+        res.json(await readSnapshot(database, mongoClient));
     } catch (error) {
         console.error('Error fetching snapshot:', error);
         res.status(500).json({ error: 'Failed to fetch snapshot' });
@@ -696,13 +632,10 @@ app.post('/api/snapshot', requireSessionAuth, async (req, res) => {
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        const payload = req.body || {};
-        await saveSnapshotCollections(database, payload);
-        const meta = await bumpSyncRevision(database);
+        const meta = await writeSnapshot(database, mongoClient, req.body || {});
         res.json({ success: true, meta });
     } catch (error) {
-        console.error('Error saving snapshot:', error);
-        res.status(500).json({ error: 'Failed to save snapshot' });
+        sendWriteError(res, error, 'Failed to save snapshot');
     }
 });
 
@@ -798,14 +731,13 @@ app.post('/api/inventory', requireSessionAuth, async (req, res) => {
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        await database.collection('inventory').deleteMany({});
-        if (req.body && req.body.length > 0) {
-            await database.collection('inventory').insertMany(req.body);
-        }
-        res.json({ success: true });
+        const header = req.get('X-Base-Revision');
+        const baseRevision = header === undefined ? undefined : Number(header);
+        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const meta = await replaceCollections(database, mongoClient, { inventory: req.body }, baseRevision);
+        res.json({ success: true, meta });
     } catch (error) {
-        console.error('Error saving inventory:', error);
-        res.status(500).json({ error: 'Failed to save inventory data' });
+        sendWriteError(res, error, 'Failed to save inventory data');
     }
 });
 
@@ -830,14 +762,13 @@ app.post('/api/customers', requireSessionAuth, async (req, res) => {
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        await database.collection('customers').deleteMany({});
-        if (req.body && req.body.length > 0) {
-            await database.collection('customers').insertMany(req.body);
-        }
-        res.json({ success: true });
+        const header = req.get('X-Base-Revision');
+        const baseRevision = header === undefined ? undefined : Number(header);
+        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const meta = await replaceCollections(database, mongoClient, { customers: req.body }, baseRevision);
+        res.json({ success: true, meta });
     } catch (error) {
-        console.error('Error saving customers:', error);
-        res.status(500).json({ error: 'Failed to save customers data' });
+        sendWriteError(res, error, 'Failed to save customers data');
     }
 });
 
@@ -861,14 +792,13 @@ app.post('/api/sales', requireSessionAuth, async (req, res) => {
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        await database.collection('sales').deleteMany({});
-        if (req.body && req.body.length > 0) {
-            await database.collection('sales').insertMany(req.body);
-        }
-        res.json({ success: true });
+        const header = req.get('X-Base-Revision');
+        const baseRevision = header === undefined ? undefined : Number(header);
+        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const meta = await replaceCollections(database, mongoClient, { sales: req.body }, baseRevision);
+        res.json({ success: true, meta });
     } catch (error) {
-        console.error('Error saving sales:', error);
-        res.status(500).json({ error: 'Failed to save sales data' });
+        sendWriteError(res, error, 'Failed to save sales data');
     }
 });
 
@@ -888,14 +818,13 @@ app.post('/api/invoices', requireSessionAuth, async (req, res) => {
     try {
         const database = await connectToDatabase();
         if (!database) return res.status(500).json({ error: 'Database not connected' });
-        await database.collection('invoices').deleteMany({});
-        if (req.body && req.body.length > 0) {
-            await database.collection('invoices').insertMany(req.body);
-        }
-        res.json({ success: true });
+        const header = req.get('X-Base-Revision');
+        const baseRevision = header === undefined ? undefined : Number(header);
+        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const meta = await replaceCollections(database, mongoClient, { invoices: req.body }, baseRevision);
+        res.json({ success: true, meta });
     } catch (error) {
-        console.error('Error saving invoices:', error);
-        res.status(500).json({ error: 'Failed to save invoices' });
+        sendWriteError(res, error, 'Failed to save invoices data');
     }
 });
 
@@ -903,27 +832,16 @@ app.post('/api/invoices', requireSessionAuth, async (req, res) => {
 connectToDatabase().then(() => {
     // Start server only if not in Vercel environment
     if (process.env.NODE_ENV !== 'production' || process.env.VERCEL !== '1') {
-        app.listen(PORT, () => {
+        const host = process.env.EMBROIDERY_BIND_HOST || '127.0.0.1';
+        app.listen(PORT, host, () => {
             console.log(`\n🚀 Embroidery Inventory Manager Server Running!`);
             console.log(`   Local:   http://localhost:${PORT}`);
-            console.log(`   Network: http://${getLocalIP()}:${PORT}`);
-            console.log(`\n📱 Access from any device on your network using the Network URL`);
+            if (host !== '127.0.0.1' && host !== '::1' && host !== 'localhost') {
+                console.log(`   Listening on ${host}:${PORT}`);
+            }
         });
     }
 });
-
-function getLocalIP() {
-    const { networkInterfaces } = require('os');
-    const nets = networkInterfaces();
-    for (const name of Object.keys(nets)) {
-        for (const net of nets[name]) {
-            if (net.family === 'IPv4' && !net.internal) {
-                return net.address;
-            }
-        }
-    }
-    return 'localhost';
-}
 
 // Export for Vercel
 module.exports = app;

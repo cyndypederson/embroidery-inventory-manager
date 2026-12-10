@@ -67,15 +67,15 @@ async function main() {
     try {
         await client.connect();
         const db = client.db(process.env.DB_NAME || 'embroidery_inventory');
-        const result = await pollKeeraSales(db, { limit, dryRun });
+        const result = await pollKeeraSales(db, { limit, dryRun, mongoClient: client });
         printSummary(result);
         if (!result.skipped && applyFlag && result.applyResult?.applied > 0) {
             console.log('\nOK — inventory updated in MongoDB. Refresh the app to see changes.');
         }
-        process.exit(0);
+
     } catch (err) {
         console.error('Shop sales email poll failed:', err.message);
-        process.exit(1);
+        process.exitCode = 1;
     } finally {
         try {
             await client.close();

@@ -22,7 +22,7 @@
 - ✅ Applied the authentication fixes from earlier
 
 ### 3. **Applied Previous Fixes**
-- ✅ Authentication working (admin/Kobe#1)
+- ✅ Authentication working (the configured administrator credentials)
 - ✅ Copy button working
 - ✅ No more 401 errors
 - ✅ No more localStorage quota errors
@@ -40,7 +40,7 @@
 ## 🔄 **What to do now:**
 
 1. **Refresh your browser** (hard refresh: Cmd+Shift+R)
-2. **Login** with admin/Kobe#1 when prompted
+2. **Login** with the configured administrator credentials when prompted
 3. **Check the Projects tab** - you should see all 20 projects!
 4. **Try the copy button** - should work without errors
 

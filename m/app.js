@@ -6,7 +6,8 @@ const state = {
     customers: [],
     sales: [],
     moreView: null,
-    projectEditorOpen: false
+    projectEditorOpen: false,
+    projectEdit: null
 };
 
 function $(id) { return document.getElementById(id); }
@@ -134,6 +135,56 @@ function toggleProjectSaleDateField() {
     if (show && !dateInput.value) dateInput.value = new Date().toISOString().slice(0, 10);
 }
 
+const projectFieldLabels = {
+    description: 'Description',
+    status: 'Status',
+    price: 'Price',
+    customer: 'Customer',
+    dueDate: 'Due date',
+    notes: 'Notes'
+};
+
+function projectFormValues() {
+    return {
+        description: $('mProjDescription').value.trim(),
+        status: $('mProjStatus').value || 'pending',
+        price: Number.parseFloat($('mProjPrice').value) || 0,
+        customer: $('mProjCustomer').value,
+        dueDate: $('mProjDueDate').value || null,
+        notes: $('mProjNotes').value
+    };
+}
+
+function projectRecordValues(item) {
+    return {
+        description: String(item.description || item.name || '').trim(),
+        status: item.status || 'pending',
+        price: Number.parseFloat(item.price) || 0,
+        customer: item.customer || '',
+        dueDate: item.dueDate ? String(item.dueDate).slice(0, 10) : null,
+        notes: item.notes || ''
+    };
+}
+
+function mergeProjectEdit(item, draft, baseline) {
+    const current = projectRecordValues(item);
+    const updated = { ...item };
+    const conflicts = [];
+    for (const [field, label] of Object.entries(projectFieldLabels)) {
+        if (draft[field] === baseline.form[field]) continue;
+        if (current[field] !== baseline.record[field] && current[field] !== draft[field]) {
+            conflicts.push(label);
+        }
+        updated[field] = draft[field];
+        if (field === 'description') updated.name = draft.description;
+        if (field === 'price') updated.totalValue = draft.price * (Number(item.quantity) || 1);
+    }
+    if (conflicts.length && !confirm(`Another device changed these fields: ${conflicts.join(', ')}. Save your values for these fields?`)) {
+        return null;
+    }
+    return updated;
+}
+
 function openProjectEditor(index) {
     const isEdit = index != null && index >= 0;
     const form = $('mProjectForm');
@@ -143,14 +194,14 @@ function openProjectEditor(index) {
 
     form.reset();
     populateProjectCustomers('');
-    $('mProjectIndex').value = isEdit ? String(index) : '';
+    const item = isEdit ? state.inventory[index] : null;
+    if (isEdit && !item) return;
+    $('mProjectIndex').value = item ? String(item._id) : '';
 
     if (title) title.textContent = isEdit ? 'Edit project' : 'Add project';
     if (delBtn) delBtn.hidden = !isEdit;
 
     if (isEdit) {
-        const item = state.inventory[index];
-        if (!item) return;
         $('mProjDescription').value = item.description || item.name || '';
         populateProjectCustomers(item.customer || '');
         $('mProjStatus').value = item.status || 'pending';
@@ -166,10 +217,12 @@ function openProjectEditor(index) {
         $('mProjQuantity').disabled = false;
     }
     toggleProjectSaleDateField();
+    state.projectEdit = item ? { form: projectFormValues(), record: projectRecordValues(item) } : null;
 
     $('mProjectBackdrop').hidden = false;
     $('mProjectSheet').hidden = false;
     state.projectEditorOpen = true;
+    window.StitchSync.setDirty(true);
     requestAnimationFrame(() => $('mProjectSheet').classList.add('open'));
     $('mProjDescription')?.focus();
 }
@@ -179,44 +232,30 @@ function closeProjectEditor() {
     $('mProjectSheet').hidden = true;
     $('mProjectBackdrop').hidden = true;
     state.projectEditorOpen = false;
+    state.projectEdit = null;
+    window.StitchSync.setDirty(false);
 }
 
 async function saveProjectFromForm(e) {
     e.preventDefault();
-    const description = $('mProjDescription')?.value.trim();
+    const draft = projectFormValues();
+    const { description, status, price, customer, dueDate, notes } = draft;
     if (!description) {
         alert('Please enter a description.');
         return;
     }
 
-    const idxRaw = $('mProjectIndex')?.value;
-    const isEdit = idxRaw !== '' && idxRaw != null;
-    const status = $('mProjStatus')?.value || 'pending';
-    const price = parseFloat($('mProjPrice')?.value) || 0;
-    const customer = $('mProjCustomer')?.value || '';
-    const dueDate = $('mProjDueDate')?.value || null;
-    const notes = $('mProjNotes')?.value || '';
+    const projectId = $('mProjectIndex').value;
 
     try {
-        if (isEdit) {
-            const index = Number(idxRaw);
+        if (projectId) {
+            const index = state.inventory.findIndex(item => String(item._id) === projectId);
             const item = state.inventory[index];
-            if (!item) throw new Error('Project not found');
-            const wasSold = item.status === 'sold';
-            const updated = {
-                ...item,
-                name: description,
-                description,
-                type: 'project',
-                status,
-                price,
-                totalValue: price * (Number(item.quantity) || 1),
-                customer,
-                dueDate,
-                notes
-            };
+            if (!item || !state.projectEdit) throw new Error('Project not found');
+            const updated = mergeProjectEdit(item, draft, state.projectEdit);
+            if (!updated) return;
             let sale = null;
-            if (status === 'sold' && !wasSold) {
+            if (updated.status === 'sold' && item.status !== 'sold') {
                 const dateSold = $('mProjSaleDate')?.value || new Date().toISOString().slice(0, 10);
                 updated.dateSold = dateSold;
                 sale = buildSimpleSale(updated, dateSold);
@@ -248,22 +287,22 @@ async function saveProjectFromForm(e) {
                 isGift: false
             };
             const records = expandQuantityIntoIndividualRecords(base, qty);
-            if (status === 'sold') {
-                const dateSold = $('mProjSaleDate')?.value || new Date().toISOString().slice(0, 10);
-                for (const rec of records) {
-                    rec.status = 'sold';
-                    rec.dateSold = dateSold;
-                    const sale = buildSimpleSale(rec, dateSold);
-                    rec.saleId = sale.id;
-                    await patchItem(rec, sale);
-                    state.inventory.push(rec);
-                    state.sales.push(sale);
+            const changes = [];
+            const newSales = [];
+            const dateSold = $('mProjSaleDate')?.value || new Date().toISOString().slice(0, 10);
+            for (const record of records) {
+                if (status === 'sold') {
+                    record.dateSold = dateSold;
+                    const sale = buildSimpleSale(record, dateSold, `sale-mobile-${record._id}`);
+                    record.saleId = sale.id;
+                    newSales.push(sale);
+                    changes.push({ collection: 'sales', op: 'upsert', doc: sale });
                 }
-            } else {
-                const changes = records.map(doc => ({ collection: 'inventory', op: 'upsert', doc }));
-                await window.StitchSync.savePatch(changes);
-                state.inventory.push(...records);
+                changes.push({ collection: 'inventory', op: 'upsert', doc: record });
             }
+            await window.StitchSync.savePatch(changes);
+            state.inventory.push(...records);
+            state.sales.push(...newSales);
         }
         closeProjectEditor();
         render();
@@ -289,9 +328,8 @@ async function deleteProjectAtIndex(index) {
     }
 }
 
-function buildSimpleSale(item, dateSold) {
+function buildSimpleSale(item, dateSold, id = `sale-${Date.now()}-${Math.floor(Math.random() * 90000 + 10000)}`) {
     const listed = (Number(item.price) || 0) * (Number(item.quantity) || 1);
-    const id = `sale-${Date.now()}-${Math.floor(Math.random() * 90000 + 10000)}`;
     return {
         id,
         saleSource: 'mobile-app',
@@ -446,11 +484,15 @@ function initSync() {
             render();
         }
     });
-    $('mSyncReload')?.addEventListener('click', async () => {
-        await loadSnapshot();
-        $('mSyncBanner').hidden = true;
-        render();
-    });
+    if (!$('mSyncReload').onclick) $('mSyncReload').onclick = async () => {
+        try {
+            await loadSnapshot();
+            $('mSyncBanner').hidden = true;
+            render();
+        } catch (error) {
+            alert('Could not reload shared data. Your draft is still open.');
+        }
+    };
     window.StitchSync.startPolling();
 }
 
@@ -536,8 +578,9 @@ $('mProjectForm')?.addEventListener('submit', saveProjectFromForm);
 $('mProjectClose')?.addEventListener('click', closeProjectEditor);
 $('mProjectBackdrop')?.addEventListener('click', closeProjectEditor);
 $('mProjectDelete')?.addEventListener('click', () => {
-    const index = Number($('mProjectIndex')?.value);
-    if (!Number.isNaN(index)) deleteProjectAtIndex(index);
+    const projectId = $('mProjectIndex').value;
+    const index = state.inventory.findIndex(item => String(item._id) === projectId);
+    if (index >= 0) deleteProjectAtIndex(index);
 });
 $('mProjStatus')?.addEventListener('change', toggleProjectSaleDateField);
 

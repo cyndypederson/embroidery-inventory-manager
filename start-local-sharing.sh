@@ -31,4 +31,4 @@ echo "Press Ctrl+C to stop sharing"
 echo ""
 
 # Start the server
-npm start
+EMBROIDERY_BIND_HOST=0.0.0.0 npm start
