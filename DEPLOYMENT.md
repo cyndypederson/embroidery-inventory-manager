@@ -1,3 +1,5 @@
+> The commands below are historical. LIVE deployment requires verified TEST evidence and explicit owner approval for the exact release. The standalone deployment script intentionally stops before any release action.
+
 # 🚀 Deployment Guide
 
 This guide explains how to deploy updates to the Embroidery Inventory Manager and prevent caching issues.

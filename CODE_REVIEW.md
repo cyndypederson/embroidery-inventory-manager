@@ -18,7 +18,7 @@ Overall, the codebase is functional and includes good practices like caching, pa
 ### 1. **Security: Hardcoded Database Credentials**
 **Location:** `server.js:13`
 ```javascript
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb+srv://cyndypstitchcraft_db_user:4G2vcEQSjAvJoUxY@embroider-inventory...';
+const MONGODB_URI = process.env.MONGODB_URI || '[historical MongoDB connection string redacted]';
 ```
 **Issue:** Database credentials are hardcoded as a fallback. If committed to version control, this is a major security risk.
 

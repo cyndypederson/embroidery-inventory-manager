@@ -49,7 +49,7 @@
 
 ### **Environment Variables** ✅
 ```
-MONGODB_URI=mongodb+srv://cyndypstitchcraft_db_user:4G2vcEQSjAvJoUxY@embroider-inventory.2x57teq.mongodb.net/?retryWrites=true&w=majority&appName=embroider-inventory
+MONGODB_URI=[historical MongoDB connection string redacted]
 NODE_ENV=production
 ```
 

@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "git": { "deploymentEnabled": false },
+  "builds": [
+    {
+      "src": "beta-test/hosted.js",
+      "use": "@vercel/node",
+      "config": { "includeFiles": ["beta-test/index.html", "beta-test/app.js"] }
+    }
+  ],
+  "routes": [
+    { "src": "/(.*)", "dest": "/beta-test/hosted.js" }
+  ]
+}
