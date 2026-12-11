@@ -1,13 +1,14 @@
 const express = require('express');
-const cors = require('cors');
+const { requestOriginMiddleware } = require('./lib/request-origin');
 const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const MongoStore = require('connect-mongo').default;
 const { MongoClient, ObjectId } = require('mongodb');
 
-// Load environment variables
-require('dotenv').config();
+const { accountTestEnabled, requireLocalDevConfig, hostedTestConfig, verifyHostedTestDatabase } = require('./lib/account-test-config');
+const localEntrypoint = require.main === module && process.env.VERCEL !== '1';
+require('dotenv').config(localEntrypoint ? { path: path.join(__dirname, '.env.dev') } : undefined);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -19,14 +20,18 @@ if (IS_PRODUCTION) {
 
 // MongoDB connection
 // SECURITY: Credentials must be in environment variables only
-const MONGODB_URI = process.env.MONGODB_URI;
-const DB_NAME = process.env.DB_NAME || 'embroidery_inventory';
+const HOSTED_TEST = hostedTestConfig(process.env);
+const MONGODB_URI = HOSTED_TEST?.uri || process.env.MONGODB_URI;
+const DB_NAME = HOSTED_TEST?.database || process.env.DB_NAME || 'embroidery_inventory';
+const ACCOUNT_TEST = Boolean(HOSTED_TEST) || accountTestEnabled(process.env);
+if (localEntrypoint && !ACCOUNT_TEST) requireLocalDevConfig(process.env);
 const TENANT_ID = process.env.TENANT_ID || 'embroidery';
 const PARTNER_USERNAME = process.env.PARTNER_USERNAME || 'akeeler';
-const MULTI_USER_ENABLED = TENANT_ID === 'knitting';
-const IS_KNITTING_TENANT = MULTI_USER_ENABLED || DB_NAME === 'knitting_inventory';
+const MULTI_USER_ENABLED = TENANT_ID === 'knitting' || ACCOUNT_TEST;
+const IS_KNITTING_TENANT = TENANT_ID === 'knitting' || DB_NAME === 'knitting_inventory';
 let db;
 let mongoClient;
+let connectionPromise;
 
 const ALL_TABS = ['projects', 'inventory', 'customers', 'wip', 'completed', 'sales', 'reports', 'data'];
 const { getSyncMeta, syncMetaResponse } = require('./lib/sync/meta');
@@ -34,22 +39,9 @@ const { applyPatch } = require('./lib/sync/patch');
 const { requireBaseRevision } = require('./lib/sync/transaction');
 const { readSnapshot, writeSnapshot, replaceCollections } = require('./lib/sync/snapshot');
 
-function resolveSessionSecret() {
-    if (process.env.SESSION_SECRET) {
-        return process.env.SESSION_SECRET;
-    }
-    if (IS_PRODUCTION && MONGODB_URI) {
-        console.warn('⚠️ SESSION_SECRET unset; using stable derived secret. Set SESSION_SECRET in Vercel when you can.');
-        return crypto.createHmac('sha256', 'embroidery-session-v1').update(MONGODB_URI).digest('hex');
-    }
-    return 'dev-only-insecure-session-secret';
-}
-
-const SESSION_SECRET = resolveSessionSecret();
-
-if (IS_PRODUCTION && !process.env.SESSION_SECRET && !MONGODB_URI) {
-    console.error('❌ CRITICAL: Set SESSION_SECRET or MONGODB_URI in production');
-    process.exit(1);
+const SESSION_SECRET = process.env.SESSION_SECRET;
+if (!SESSION_SECRET || (IS_PRODUCTION && SESSION_SECRET.trim().length < 32)) {
+    throw new Error('Configure a dedicated SESSION_SECRET before startup (at least 32 characters in production)');
 }
 
 if (IS_PRODUCTION && !process.env.ADMIN_PASSWORD) {
@@ -93,12 +85,27 @@ function requireSessionAuth(req, res, next) {
     res.status(401).json({ error: 'Authentication required', message: 'You must be logged in to perform this action' });
 }
 
+function requireBusinessSession(req, res, next) {
+    return requireSessionAuth(req, res, () => {
+        if (ACCOUNT_TEST && (req.session.isDbUser !== true || !/^[a-f0-9]{24}$/.test(req.session.accountId))) {
+            return res.status(403).json({ error: 'Account access required' });
+        }
+        return next();
+    });
+}
+
+async function connectToBusinessDatabase(req) {
+    const database = await connectToDatabase();
+    if (!database || !ACCOUNT_TEST) return database;
+    return mongoClient.db(`${DB_NAME}_${req.session.accountId}`);
+}
+
 function requireAdminSession(req, res, next) {
     if (!isSessionAuthenticated(req)) {
         return res.status(401).json({ error: 'Authentication required' });
     }
     const adminUser = process.env.ADMIN_USERNAME || 'admin';
-    if (req.session.username !== adminUser) {
+    if (req.session.isDbUser !== false || req.session.username !== adminUser) {
         return res.status(403).json({ error: 'Admin access required' });
     }
     next();
@@ -112,12 +119,16 @@ async function findUserByUsername(username) {
 
 async function verifyUserPassword(username, password) {
     const user = await findUserByUsername(username);
-    if (!user || !user.passwordHash) return false;
-    return bcrypt.compare(password, user.passwordHash);
+    if (!user || !user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) return null;
+    return user;
 }
 
 async function hashPassword(password) {
     return bcrypt.hash(password, 10);
+}
+
+function hashSetupToken(token) {
+    return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 function saveSession(req) {
@@ -129,13 +140,19 @@ function saveSession(req) {
     });
 }
 
-function sendLoginSuccess(req, res, payload) {
-    saveSession(req)
-        .then(() => res.json({ success: true, message: 'Login successful', ...payload }))
-        .catch((err) => {
-            console.error('Session save error:', err);
-            res.status(500).json({ success: false, message: 'Login succeeded but session could not be saved' });
-        });
+async function sendLoginSuccess(req, res, { username, isDbUser, accountId }) {
+    await new Promise((resolve, reject) => {
+        req.session.regenerate(error => error ? reject(error) : resolve());
+    });
+    Object.assign(req.session, { authenticated: true, username, isDbUser });
+    if (accountId) req.session.accountId = accountId;
+    try {
+        await saveSession(req);
+    } catch (error) {
+        req.session.destroy(() => {});
+        throw error;
+    }
+    return res.json({ success: true, message: 'Login successful', username, isDbUser });
 }
 
 if (!MONGODB_URI) {
@@ -145,26 +162,33 @@ if (!MONGODB_URI) {
 }
 
 // Connect to MongoDB (lazy connection)
-async function connectToDatabase() {
-    if (db) return db; // Already connected
-    
+function connectToDatabase() {
+    if (connectionPromise) return connectionPromise;
+    if (db) return Promise.resolve(db);
+    connectionPromise = openDatabaseConnection().finally(() => { connectionPromise = undefined; });
+    return connectionPromise;
+}
+
+async function openDatabaseConnection() {
+    const client = new MongoClient(MONGODB_URI, {
+        serverSelectionTimeoutMS: 5000,
+        connectTimeoutMS: 5000
+    });
     try {
         console.log('🔄 Attempting to connect to MongoDB...');
-        const client = new MongoClient(MONGODB_URI, {
-            serverSelectionTimeoutMS: 5000, // 5 second timeout
-            connectTimeoutMS: 5000,
-        });
         await client.connect();
+        const database = client.db(DB_NAME);
+        if (HOSTED_TEST) await verifyHostedTestDatabase(database, HOSTED_TEST.marker);
         mongoClient = client;
-        db = client.db(DB_NAME);
+        db = database;
         console.log('✅ Connected to MongoDB Atlas');
         
         // Initialize collections with sample data if empty
-        await initializeCollections();
+        if (!ACCOUNT_TEST && !localEntrypoint) await initializeCollections();
         return db;
     } catch (error) {
-        console.error('❌ MongoDB connection error:', error.message);
-        console.error('❌ Full error:', error);
+        logServerError('❌ MongoDB connection error:', error);
+        await client.close();
         return null;
     }
 }
@@ -205,7 +229,7 @@ async function initializeCollections() {
             
         }
     } catch (error) {
-        console.error('Error initializing collections:', error);
+        logServerError('Error initializing collections:', error);
     }
 }
 
@@ -225,7 +249,7 @@ async function initializeKnittingDefaults() {
         }
         console.log('🧶 Knitting tenant initialized (empty inventory, no sample seed data)');
     } catch (error) {
-        console.error('Error initializing knitting defaults:', error);
+        logServerError('Error initializing knitting defaults:', error);
     }
 }
 
@@ -235,12 +259,6 @@ const ALLOWED_CORS_ORIGINS = [
     process.env.KNITTING_SITE_URL,
     process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null
 ].filter(Boolean);
-
-function isAllowedCorsOrigin(origin) {
-    if (!origin) return true;
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
-    return ALLOWED_CORS_ORIGINS.some((allowed) => origin === allowed || origin.startsWith(String(allowed).replace(/\/$/, '')));
-}
 
 const loginRateLimit = new Map();
 const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
@@ -262,39 +280,58 @@ function checkLoginRateLimit(req) {
 const MIN_PARTNER_PASSWORD_LENGTH = 8;
 
 // Middleware
-app.use(cors({
-    origin(origin, callback) {
-        if (isAllowedCorsOrigin(origin)) {
-            callback(null, origin || true);
-        } else {
-            callback(new Error('Not allowed by CORS'));
-        }
-    },
-    credentials: true
-}));
+if (HOSTED_TEST) {
+    const testHost = new URL(HOSTED_TEST.origin).host;
+    app.use((req, res, next) => {
+        if (req.get('Host') !== testHost) return res.sendStatus(404);
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        return next();
+    });
+}
+app.use(requestOriginMiddleware(HOSTED_TEST ? [HOSTED_TEST.origin] : ALLOWED_CORS_ORIGINS));
 app.use(express.json({ limit: '50mb' })); // Increase payload limit
 app.use(express.urlencoded({ limit: '50mb', extended: true })); // Add URL encoded support
 
 // Session middleware — MongoDB store so sessions survive Vercel serverless restarts
 const session = require('express-session');
-app.use(session({
-    secret: SESSION_SECRET,
-    resave: false,
-    saveUninitialized: false,
-    rolling: true,
-    store: MongoStore.create({
-        mongoUrl: MONGODB_URI,
-        dbName: DB_NAME,
-        collectionName: 'sessions',
-        ttl: 24 * 60 * 60
-    }),
-    cookie: {
-        secure: IS_PRODUCTION,
-        httpOnly: true,
-        sameSite: 'lax',
-        maxAge: 24 * 60 * 60 * 1000
-    }
-}));
+function sessionMiddleware(connection) {
+    return session({
+        ...(HOSTED_TEST ? { name: '__Host-embroidery-test' } : {}),
+        secret: SESSION_SECRET,
+        resave: false,
+        saveUninitialized: false,
+        rolling: true,
+        store: MongoStore.create({
+            ...connection,
+            dbName: DB_NAME,
+            collectionName: 'sessions',
+            ttl: 24 * 60 * 60
+        }),
+        cookie: {
+            secure: IS_PRODUCTION,
+            httpOnly: true,
+            sameSite: 'lax',
+            maxAge: 24 * 60 * 60 * 1000
+        }
+    });
+}
+
+if (HOSTED_TEST) {
+    let hostedSession;
+    app.use(async (req, res, next) => {
+        try {
+            if (!hostedSession) {
+                if (!(await connectToDatabase())) return res.status(503).json({ error: 'TEST is unavailable' });
+                hostedSession ||= sessionMiddleware({ client: mongoClient });
+            }
+            return hostedSession(req, res, next);
+        } catch (error) {
+            next(error);
+        }
+    });
+} else {
+    app.use(sessionMiddleware({ mongoUrl: MONGODB_URI }));
+}
 
 // NUCLEAR CACHE CONTROL - Force no caching whatsoever
 app.use((req, res, next) => {
@@ -317,7 +354,24 @@ app.use((req, res, next) => {
     next();
 });
 
-app.use(require('./lib/public-assets'));
+if (ACCOUNT_TEST) {
+    // The legacy UI caches by deployment. Keep it out of the account TEST until
+    // its draft and browser storage paths are scoped to the authenticated account.
+    app.use('/api/users', (_, res) => res.sendStatus(404));
+    app.get('/', (_, res) => res.sendFile(path.join(__dirname, 'beta-test', 'index.html')));
+    app.get('/beta-test/app.js', (_, res) => res.sendFile(path.join(__dirname, 'beta-test', 'app.js')));
+    app.use('/api/beta', require('./lib/beta-test').betaTestRouter({
+        allowInvitations: !HOSTED_TEST,
+        requireAdmin: requireAdminSession,
+        requireAccount: requireBusinessSession,
+        async databaseContext() {
+            const database = await connectToDatabase();
+            return database && { database, client: mongoClient };
+        }
+    }));
+} else {
+    app.use(require('./lib/public-assets'));
+}
 
 // Version check endpoint for debugging
 app.get('/version.json', (req, res) => {
@@ -331,16 +385,21 @@ app.get('/version.json', (req, res) => {
 });
 
 
-// Health check endpoint
-app.get('/health', async (req, res) => {
-    const database = await connectToDatabase();
-    res.json({ 
-        status: 'OK', 
-        timestamp: new Date().toISOString(),
-        database: database ? 'Connected' : 'Disconnected'
+// A cached MongoDB connection alone does not establish readiness.
+app.get('/health', async (_, res) => {
+    try {
+        const database = await connectToDatabase();
+        if (database) {
+            await database.command({ ping: 1 }, { timeoutMS: 2000 });
+            return res.json({ status: 'OK', timestamp: new Date().toISOString(), database: 'Connected' });
+        }
+    } catch (error) {
+        logServerError('database-health', error);
+    }
+    return res.status(503).json({
+        status: 'Unavailable', timestamp: new Date().toISOString(), database: 'Disconnected'
     });
 });
-
 
 // Tenant configuration (public)
 app.get('/api/config', (req, res) => {
@@ -361,8 +420,8 @@ app.get('/api/auth/status', (req, res) => {
 });
 
 app.post('/api/login', async (req, res) => {
-    const { username, password } = req.body;
-    if (!username || !password) {
+    const { username, password } = req.body || {};
+    if (typeof username !== 'string' || !username || typeof password !== 'string' || !password) {
         return res.status(400).json({ success: false, message: 'Username and password are required' });
     }
     if (!checkLoginRateLimit(req)) {
@@ -371,28 +430,23 @@ app.post('/api/login', async (req, res) => {
 
     try {
         if (isAdminCredential(username, password)) {
-            req.session.authenticated = true;
-            req.session.username = username;
-            req.session.isDbUser = false;
-            return sendLoginSuccess(req, res, { username, isDbUser: false });
+            return await sendLoginSuccess(req, res, { username, isDbUser: false });
         }
 
         if (MULTI_USER_ENABLED) {
-            const validUser = await verifyUserPassword(username, password);
-            if (validUser) {
-                req.session.authenticated = true;
-                req.session.username = username.toLowerCase();
-                req.session.isDbUser = true;
-                return sendLoginSuccess(req, res, {
+            const user = await verifyUserPassword(username, password);
+            if (user && (!ACCOUNT_TEST || user._id instanceof ObjectId)) {
+                return await sendLoginSuccess(req, res, {
                     username: username.toLowerCase(),
-                    isDbUser: true
+                    isDbUser: true,
+                    accountId: ACCOUNT_TEST ? user._id.toHexString() : undefined
                 });
             }
         }
 
         res.status(401).json({ success: false, message: 'Invalid username or password' });
     } catch (error) {
-        console.error('Login error:', error);
+        logServerError('Login error:', error);
         res.status(500).json({ success: false, message: 'Login failed' });
     }
 });
@@ -437,7 +491,7 @@ app.post('/api/change-password', requireSessionAuth, async (req, res) => {
 
         res.json({ success: true, message: 'Password changed successfully' });
     } catch (error) {
-        console.error('Change password error:', error);
+        logServerError('Change password error:', error);
         res.status(500).json({ success: false, message: 'Failed to change password' });
     }
 });
@@ -456,7 +510,7 @@ app.get('/api/users/status', async (req, res) => {
             partnerExists: !!partner
         });
     } catch (error) {
-        console.error('User status error:', error);
+        logServerError('User status error:', error);
         res.status(500).json({ error: 'Failed to check user status' });
     }
 });
@@ -494,7 +548,7 @@ app.post('/api/users/create', requireAdminSession, async (req, res) => {
 
         res.json({ success: true, username: partnerName, message: 'Partner account created' });
     } catch (error) {
-        console.error('Create user error:', error);
+        logServerError('Create user error:', error);
         res.status(500).json({ error: 'Failed to create user' });
     }
 });
@@ -522,7 +576,7 @@ app.post('/api/users/setup-token', requireAdminSession, async (req, res) => {
         await database.collection('users').insertOne({
             username: partnerName,
             passwordHash: null,
-            setupToken: token,
+            setupTokenHash: hashSetupToken(token),
             setupTokenExpires: expiresAt.toISOString(),
             role: 'partner',
             createdAt: new Date().toISOString(),
@@ -537,7 +591,7 @@ app.post('/api/users/setup-token', requireAdminSession, async (req, res) => {
             setupPath: `/?setup=${token}`
         });
     } catch (error) {
-        console.error('Setup token error:', error);
+        logServerError('Setup token error:', error);
         res.status(500).json({ error: 'Failed to generate setup token' });
     }
 });
@@ -547,9 +601,10 @@ app.post('/api/users/set-password', async (req, res) => {
         return res.status(404).json({ error: 'Multi-user is not enabled on this deployment' });
     }
 
-    const { token, password } = req.body;
-    if (!token || !password || password.length < MIN_PARTNER_PASSWORD_LENGTH) {
-        return res.status(400).json({ error: 'Valid token and password (4+ chars) are required' });
+    const { token, password } = req.body || {};
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)
+        || typeof password !== 'string' || password.length < MIN_PARTNER_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `A valid setup link and a password of at least ${MIN_PARTNER_PASSWORD_LENGTH} characters are required` });
     }
 
     try {
@@ -558,15 +613,22 @@ app.post('/api/users/set-password', async (req, res) => {
             return res.status(500).json({ error: 'Database not connected' });
         }
 
+        const tokenMatch = {
+            $or: [
+                { setupTokenHash: hashSetupToken(token) },
+                { setupTokenHash: { $exists: false }, setupToken: token }
+            ]
+        };
         const user = await database.collection('users').findOne({
             username: PARTNER_USERNAME.toLowerCase(),
-            setupToken: token
+            ...tokenMatch
         });
 
         if (!user) {
             return res.status(400).json({ error: 'Invalid or expired setup link' });
         }
-        if (user.setupTokenExpires && new Date(user.setupTokenExpires) < new Date()) {
+        const expiresAt = Date.parse(user.setupTokenExpires);
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
             return res.status(400).json({ error: 'Setup link has expired. Ask admin for a new one.' });
         }
         if (user.passwordHash) {
@@ -574,17 +636,25 @@ app.post('/api/users/set-password', async (req, res) => {
         }
 
         const passwordHash = await hashPassword(password);
-        await database.collection('users').updateOne(
-            { _id: user._id },
+        const result = await database.collection('users').updateOne(
+            {
+                _id: user._id,
+                passwordHash: null,
+                ...tokenMatch,
+                setupTokenExpires: { $eq: user.setupTokenExpires, $gt: new Date().toISOString() }
+            },
             {
                 $set: { passwordHash, updatedAt: new Date().toISOString() },
-                $unset: { setupToken: '', setupTokenExpires: '' }
+                $unset: { setupToken: '', setupTokenHash: '', setupTokenExpires: '' }
             }
         );
+        if (result.modifiedCount !== 1) {
+            return res.status(400).json({ error: 'Invalid or expired setup link' });
+        }
 
         res.json({ success: true, message: 'Password set successfully. You can now log in.' });
     } catch (error) {
-        console.error('Set password error:', error);
+        logServerError('Set password error:', error);
         res.status(500).json({ error: 'Failed to set password' });
     }
 });
@@ -606,29 +676,37 @@ app.post('/api/logout', (req, res) => {
     });
 });
 
+function logServerError(event, error) {
+    // Driver errors can contain rejected records, request data or connection details.
+    console.error({
+        event,
+        ...(Number.isInteger(error?.code) ? { code: error.code } : {})
+    });
+}
+
 function sendWriteError(res, error, message) {
     if (error.status === 409) return res.status(409).json({ error: error.message, meta: error.meta });
     if (error.status === 400) return res.status(400).json({ error: error.message });
-    console.error(message, error.message);
+    logServerError(message, error);
     return res.status(500).json({ error: message });
 }
 
-app.get('/api/snapshot', requireSessionAuth, async (req, res) => {
+app.get('/api/snapshot', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
         res.json(await readSnapshot(database, mongoClient));
     } catch (error) {
-        console.error('Error fetching snapshot:', error);
+        logServerError('Error fetching snapshot:', error);
         res.status(500).json({ error: 'Failed to fetch snapshot' });
     }
 });
 
-app.post('/api/snapshot', requireSessionAuth, async (req, res) => {
+app.post('/api/snapshot', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
@@ -639,23 +717,23 @@ app.post('/api/snapshot', requireSessionAuth, async (req, res) => {
     }
 });
 
-app.get('/api/sync-status', requireSessionAuth, async (req, res) => {
+app.get('/api/sync-status', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
         const doc = await getSyncMeta(database);
         res.json(syncMetaResponse(doc));
     } catch (error) {
-        console.error('Error reading sync status:', error);
+        logServerError('Error reading sync status:', error);
         res.status(500).json({ error: 'Failed to read sync status' });
     }
 });
 
-app.post('/api/sync/patch', requireSessionAuth, async (req, res) => {
+app.post('/api/sync/patch', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
@@ -672,14 +750,14 @@ app.post('/api/sync/patch', requireSessionAuth, async (req, res) => {
         if (error.status === 400 || (error.message && /required|Invalid/i.test(error.message))) {
             return res.status(400).json({ error: error.message });
         }
-        console.error('Error applying sync patch:', error);
+        logServerError('Error applying sync patch:', error);
         res.status(500).json({ error: 'Failed to apply sync patch' });
     }
 });
 
 const { parseKeeraEmail } = require('./lib/email-sales/parser');
 
-app.post('/api/shop-statement/parse', requireSessionAuth, async (req, res) => {
+app.post('/api/shop-statement/parse', requireBusinessSession, async (req, res) => {
     try {
         const { html, text, subject, dateSold } = req.body || {};
         if (!html && !text) {
@@ -694,10 +772,18 @@ app.post('/api/shop-statement/parse', requireSessionAuth, async (req, res) => {
         });
         res.json(parsed);
     } catch (error) {
-        console.error('Shop statement parse error:', error);
+        logServerError('Shop statement parse error:', error);
         res.status(500).json({ error: 'Failed to parse statement' });
     }
 });
+
+function legacyBaseRevision(req) {
+    const header = req.get('X-Base-Revision');
+    if (header === undefined && !ACCOUNT_TEST) return undefined;
+    const revision = typeof header === 'string' && /^\d+$/.test(header) ? Number(header) : NaN;
+    requireBaseRevision(revision);
+    return revision;
+}
 
 function markLegacyCollectionApi(res) {
     res.setHeader('X-Deprecated-Api', 'Use GET/POST /api/snapshot instead');
@@ -711,29 +797,27 @@ function markLegacyCollectionApi(res) {
 });
 
 // API endpoints for data persistence (legacy per-collection; auth required on reads)
-app.get('/api/inventory', requireSessionAuth, async (req, res) => {
+app.get('/api/inventory', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
         const inventory = await database.collection('inventory').find({}).toArray();
         res.json(inventory);
     } catch (error) {
-        console.error('Error fetching inventory:', error);
+        logServerError('Error fetching inventory:', error);
         res.status(500).json({ error: 'Failed to fetch inventory data' });
     }
 });
 
-app.post('/api/inventory', requireSessionAuth, async (req, res) => {
+app.post('/api/inventory', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        const header = req.get('X-Base-Revision');
-        const baseRevision = header === undefined ? undefined : Number(header);
-        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const baseRevision = legacyBaseRevision(req);
         const meta = await replaceCollections(database, mongoClient, { inventory: req.body }, baseRevision);
         res.json({ success: true, meta });
     } catch (error) {
@@ -742,29 +826,27 @@ app.post('/api/inventory', requireSessionAuth, async (req, res) => {
 });
 
 
-app.get('/api/customers', requireSessionAuth, async (req, res) => {
+app.get('/api/customers', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
         const customers = await database.collection('customers').find({}).toArray();
         res.json(customers);
     } catch (error) {
-        console.error('Error fetching customers:', error);
+        logServerError('Error fetching customers:', error);
         res.status(500).json({ error: 'Failed to fetch customers data' });
     }
 });
 
-app.post('/api/customers', requireSessionAuth, async (req, res) => {
+app.post('/api/customers', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        const header = req.get('X-Base-Revision');
-        const baseRevision = header === undefined ? undefined : Number(header);
-        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const baseRevision = legacyBaseRevision(req);
         const meta = await replaceCollections(database, mongoClient, { customers: req.body }, baseRevision);
         res.json({ success: true, meta });
     } catch (error) {
@@ -772,29 +854,27 @@ app.post('/api/customers', requireSessionAuth, async (req, res) => {
     }
 });
 
-app.get('/api/sales', requireSessionAuth, async (req, res) => {
+app.get('/api/sales', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
         const sales = await database.collection('sales').find({}).toArray();
         res.json(sales);
     } catch (error) {
-        console.error('Error fetching sales:', error);
+        logServerError('Error fetching sales:', error);
         res.status(500).json({ error: 'Failed to fetch sales data' });
     }
 });
 
-app.post('/api/sales', requireSessionAuth, async (req, res) => {
+app.post('/api/sales', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) {
             return res.status(500).json({ error: 'Database not connected' });
         }
-        const header = req.get('X-Base-Revision');
-        const baseRevision = header === undefined ? undefined : Number(header);
-        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const baseRevision = legacyBaseRevision(req);
         const meta = await replaceCollections(database, mongoClient, { sales: req.body }, baseRevision);
         res.json({ success: true, meta });
     } catch (error) {
@@ -802,25 +882,23 @@ app.post('/api/sales', requireSessionAuth, async (req, res) => {
     }
 });
 
-app.get('/api/invoices', requireSessionAuth, async (req, res) => {
+app.get('/api/invoices', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) return res.status(500).json({ error: 'Database not connected' });
         const invoices = await database.collection('invoices').find({}).toArray();
         res.json(invoices);
     } catch (error) {
-        console.error('Error fetching invoices:', error);
+        logServerError('Error fetching invoices:', error);
         res.status(500).json({ error: 'Failed to fetch invoices' });
     }
 });
 
-app.post('/api/invoices', requireSessionAuth, async (req, res) => {
+app.post('/api/invoices', requireBusinessSession, async (req, res) => {
     try {
-        const database = await connectToDatabase();
+        const database = await connectToBusinessDatabase(req);
         if (!database) return res.status(500).json({ error: 'Database not connected' });
-        const header = req.get('X-Base-Revision');
-        const baseRevision = header === undefined ? undefined : Number(header);
-        if (header !== undefined) requireBaseRevision(/^\d+$/.test(header) ? baseRevision : NaN);
+        const baseRevision = legacyBaseRevision(req);
         const meta = await replaceCollections(database, mongoClient, { invoices: req.body }, baseRevision);
         res.json({ success: true, meta });
     } catch (error) {
@@ -828,10 +906,18 @@ app.post('/api/invoices', requireSessionAuth, async (req, res) => {
     }
 });
 
-// Connect to database and start server
-connectToDatabase().then(() => {
-    // Start server only if not in Vercel environment
-    if (process.env.NODE_ENV !== 'production' || process.env.VERCEL !== '1') {
+app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large' });
+    if (error.type === 'entity.parse.failed' || error.type === 'request.aborted') {
+        return res.status(400).json({ error: 'Invalid or incomplete request' });
+    }
+    logServerError('request-failed', error);
+    return res.status(500).json({ error: 'Request could not be completed' });
+});
+
+if (require.main === module && process.env.VERCEL !== '1') {
+    connectToDatabase().then(() => {
         const host = process.env.EMBROIDERY_BIND_HOST || '127.0.0.1';
         app.listen(PORT, host, () => {
             console.log(`\n🚀 Embroidery Inventory Manager Server Running!`);
@@ -840,8 +926,8 @@ connectToDatabase().then(() => {
                 console.log(`   Listening on ${host}:${PORT}`);
             }
         });
-    }
-});
+    });
+}
 
 // Export for Vercel
 module.exports = app;

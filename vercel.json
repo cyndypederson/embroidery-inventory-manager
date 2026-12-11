@@ -1,6 +1,9 @@
 {
   "version": 2,
   "name": "embroidery-inventory-manager",
+  "git": {
+    "deploymentEnabled": false
+  },
   "builds": [
     {
       "src": "server.js",

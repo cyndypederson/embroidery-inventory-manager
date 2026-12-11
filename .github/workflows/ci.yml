@@ -5,12 +5,19 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   quick:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -22,6 +29,9 @@ jobs:
 
       - name: Offline unit and syntax checks
         run: npm run test:ci
+
+      - name: Browser origin checks
+        run: node scripts/test-request-origin.js
 
       - name: Isolated browser workflows
         run: npm run test:smoke:isolated
@@ -36,4 +46,18 @@ jobs:
       - name: Isolated MongoDB transaction checks
         env:
           SYNC_TEST_MONGO_PORT: '27018'
-        run: npm run test:sync:integration
+        run: |
+          npm run test:sync:integration
+          node scripts/test-session-integration.js
+          node scripts/test-account-isolation.js --browser
+
+      - name: Record verified source and test run
+        run: node scripts/record-ci-evidence.js "$RUNNER_TEMP/embroidery-ci-evidence.json"
+
+      - name: Retain verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/embroidery-ci-evidence.json
+          if-no-files-found: error
+          retention-days: 30
